@@ -202,6 +202,67 @@ def atbash_decode(data):
         yield "atbash", data.translate(ATBASH)
 
 
+# ---------------------------------------------------------------- XOR
+#
+# XOR combines every byte with a key byte, and doing it twice with the same key gives the
+# original back. So "decrypting" is the same operation as encrypting; all that's missing is the key.
+
+XOR_MAX_LENGTH = 65_536    # XOR is not tried on anything longer than this
+XOR_PROOF = 1              # how many bytes a repeating key must be seen repeating before it is trusted
+_XOR_TABLES = [bytes(byte ^ key for byte in range(256)) for key in range(256)]
+
+
+def known_starts(prefix):
+    """The exact bytes a flag may start with, e.g. b"sample{": the known text used to recover a key."""
+    starts = []
+    for variant in (prefix, prefix.lower(), prefix.upper()):
+        start = variant.encode() + b"{"
+        if start not in starts:
+            starts.append(start)
+    return starts
+
+
+def _show_key(key):
+    if all(32 <= byte < 127 for byte in key) and len(key) > 1:
+        return "xor key '" + key.decode("ascii") + "'"
+    return "xor key 0x" + key.hex()
+
+
+def xor_attacks(data, pattern, starts):
+    """Yield (label, flag) for every XOR key that turns the data into something holding a flag."""
+    if not data or len(data) > XOR_MAX_LENGTH:
+        return
+    found = set()
+    # 1) single-byte key: only 255 possibilities, so try them all.
+    for key in range(1, 256):
+        if bytes([0x7B ^ key]) not in data:
+            continue   # a flag needs a "{"; if this key can't produce one, skip the work
+        for match in pattern.finditer(data.translate(_XOR_TABLES[key])):
+            flag = match.group().decode("ascii")
+            if flag not in found:
+                found.add(flag)
+                yield _show_key(bytes([key])), flag
+    # 2) repeating key, from known text. If the data starts with an encrypted flag, then
+    #    data XOR "sample{" gives back the key bytes, repeating. A key of length k is trusted
+    #    once it has been seen repeating for XOR_PROOF bytes inside that known start.
+    for start in starts:
+        if len(data) < len(start):
+            continue
+        stream = bytes(a ^ b for a, b in zip(data, start))
+        for length in range(2, len(start) - XOR_PROOF + 1):
+            if any(stream[i] != stream[i % length] for i in range(length, len(start))):
+                continue
+            key = stream[:length]
+            if not any(key):
+                continue   # a key of zeros changes nothing: the flag is already in plain sight
+            plain = bytes(byte ^ key[i % length] for i, byte in enumerate(data))
+            for match in pattern.finditer(plain):
+                flag = match.group().decode("ascii")
+                if flag not in found:
+                    found.add(flag)
+                    yield _show_key(key), flag
+
+
 # ---------------------------------------------------------------- what to try decoding
 
 _TOKEN = re.compile(rb"[A-Za-z0-9+/_\-]{12,}={0,2}")
@@ -238,10 +299,14 @@ DEFAULT_CHAIN = 6      # the longest chain of decodings to try
 MAX_RESULTS = 5000     # stop one search after this many decoded results
 GARBAGE_BELOW = 0.9    # a result less readable than this is a dead end and isn't decoded further
 BRUTE_MAX_LENGTH = 20_000   # brute decoders skip pieces longer than this
+XOR_TRIES = 60         # how many unreadable results one search will try as XORed data, nearest first
 
 
-def search(piece, pattern, max_chain=DEFAULT_CHAIN):
+def search(piece, pattern, max_chain=DEFAULT_CHAIN, starts=()):
     """Search chains of decoders for a flag. Returns [(flag, [steps])], shortest chain first.
+
+    `starts` is the known beginning of a flag (see known_starts); with it, unreadable results
+    are also tried as XORed data.
 
     Picture a tree: the piece is the root, and every decoder that accepts a result grows a branch
     from it. The search goes level by level (every 1-step decoding, then every 2-step chain...),
@@ -253,6 +318,7 @@ def search(piece, pattern, max_chain=DEFAULT_CHAIN):
     seen = {piece}
     queue = deque([(piece, [], False)])
     results_made = 0
+    xor_budget = XOR_TRIES
     while queue:
         data, steps, after_rotation = queue.popleft()
         if len(steps) >= max_chain:
@@ -279,6 +345,14 @@ def search(piece, pattern, max_chain=DEFAULT_CHAIN):
                         hits.append((flag, path))
                 if readable_share(decoded) >= GARBAGE_BELOW:
                     queue.append((decoded, path, item.family == "rotation"))
+                if item.family == "strict" and xor_budget > 0:
+                    # Bytes out of hex or base64 may be XORed data. They aren't always unreadable:
+                    # text XORed with a key of letters often comes out as digits and punctuation.
+                    xor_budget -= 1
+                    for xor_label, flag in xor_attacks(decoded, pattern, starts):
+                        if flag not in flags_found:
+                            flags_found.add(flag)
+                            hits.append((flag, path + [xor_label]))
                 if results_made >= MAX_RESULTS:
                     return hits
     return hits

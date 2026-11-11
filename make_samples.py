@@ -161,6 +161,26 @@ SAMPLES += [
 ]
 
 
+def xor(data, key):
+    return bytes(byte ^ key[i % len(key)] for i, byte in enumerate(data))
+
+
+# Step 12: XOR
+SAMPLES += [
+    text_sample("xor_one_byte_hex.txt", "sample{one_byte_key}", xor(b"sample{one_byte_key}", b"\x5a").hex().encode(),
+                "XOR with a single-byte key, given as hex", "hex -> xor key 0x5a"),
+    text_sample("xor_key_base64.txt", "sample{repeating_key}", base64.b64encode(xor(b"sample{repeating_key}", b"KEY")),
+                "XOR with the repeating key KEY, given as base64", "base64 -> xor key 'KEY'"),
+    text_sample("xor_six_byte_key.txt", "sample{longest_key_found}",
+                xor(b"sample{longest_key_found}", b"SECRET").hex().encode(),
+                "a 6-byte key: the longest one the 7 known bytes of 'sample{' can prove", "hex -> xor key 'SECRET'"),
+    Sample("xor_seven_byte_key.txt", xor(b"sample{key_too_long}", b"SECRETS").hex().encode() + b"\n", "text", [],
+           "a 7-byte key leaves no byte of proof, so it is not recovered"),
+    Sample("xor_raw.dat", xor(b"sample{raw_xored_file}", b"\xa7"), "unknown data", ["sample{raw_xored_file}"],
+           "the XORed bytes handed over as a file, not as hex", "xor key 0xa7"),
+]
+
+
 def build(folder=SAMPLES_DIR):
     """Write every sample into the folder and return the folder."""
     folder = Path(folder)

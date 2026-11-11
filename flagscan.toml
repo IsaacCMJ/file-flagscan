@@ -8,8 +8,8 @@
 # A type without its own lists uses the default ones.
 [sequence.default]
 # A check that only suits some file types (--list shows which) is skipped for the others.
-quick = ["file_type", "flag_search", "decode"]
-full = ["file_type", "flag_search", "decode"]
+quick = ["file_type", "flag_search", "decode", "xor_file"]
+full = ["file_type", "flag_search", "decode", "xor_file"]
 
 # What stops a scan from running forever.
 [limits]

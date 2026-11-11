@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Phase 2 in progress: Step 11 done, Step 12 is next · **Version:** v0.1 · **Last updated:** 2026-11-11
+> **Status:** Phase 2 in progress: Step 12 done, Step 13 is next · **Version:** v0.1 · **Last updated:** 2026-11-11
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -218,7 +218,7 @@ The command takes files only for now. How pasted text gets in is decided at the 
 | ☑ | 9. Single decoders | Decode one layer: base64, hex, binary, decimal... | Which encodings; how strict each one is | Each one-layer sample gives its flag |
 | ☑ | 10. Decoder chains | Handle stacked layers (base64 of hex of...) | Longest chain; what counts as garbage; chains through the engine's queue, or a search inside one check | A 3-layer sample is solved and the output shows the path |
 | ☑ | 11. Brute decoders | Caesar/ROT13, ROT47, Atbash, reverse | Which ones; the rule that stops them multiplying | A ROT13 + base64 sample is solved. Random text gives no flag |
-| ☐ | 12. XOR | Single-byte keys; short repeating keys from the known flag start | How much proof before a key is trusted | XOR samples are solved. Noise samples give no fake flags |
+| ☑ | 12. XOR | Single-byte keys; short repeating keys from the known flag start | How much proof before a key is trusted | XOR samples are solved. Noise samples give no fake flags |
 | ☐ | 13. Readable results | With no flag, show the most English-looking results | How to score; how many to show | Morse and ROT13-sentence samples show the right text first |
 
 - **Step 9 decided (2026-11-11, Claude's recommended choices while Isaac was away; change any of them):** pasted text gets in through a new option, `--text '...'`, which works with or without files. Encodings: base64 (normal and URL-safe, missing `=` padding accepted), base32, hex (also `0x41`, `41 42`, `41:42`), binary in groups of eight, decimal and octal character codes, URL percent-encoding, and morse. Every decoder is strict: it refuses input that isn't its kind, and nothing shorter than 8 characters is tried. The tool tries the whole text, each line, and each long unbroken word, because encoded text usually sits inside ordinary writing.
@@ -229,6 +229,9 @@ The command takes files only for now. How pasted text gets in is decided at the 
 
 - **Step 11 decided (2026-11-11, Claude's recommended choices while Isaac was away; change any of them):** the brute decoders are Caesar with all 25 shifts (shown as `rot1` to `rot25`, so `rot13` is the usual one), ROT47, Atbash and reverse. The rule that stops them multiplying: a rotation (Caesar, ROT47, Atbash) is never tried straight after another rotation. Reverse may come anywhere. Brute decoders only run on readable text of up to 20,000 characters.
   **Notes:** a Caesar shift of 3 is reported as `rot23`, the shift that undoes it. Atbash followed by rot13 needs two rotations in a row, so it is deliberately not found. With a short prefix such as `ctf`, a Caesar shift can turn three unrelated letters before a `{` into the prefix and report a fake flag; a longer prefix makes that very unlikely.
+
+- **Step 12 decided (2026-11-11, by Isaac):** both XOR methods: every single-byte key is tried, and a repeating key is worked out from the flag's known start. A repeating key is trusted once it has been seen repeating for 1 byte. XOR is tried on bytes that come out of hex or base64 decoding, and on whole files of up to 64 KB. XOR is allowed after a letter-rotation step.
+  **Notes:** Claude recommended 2 bytes of proof and skipping XOR after a rotation, because that pairing produced a believable fake flag in the old build; Isaac chose otherwise, so an occasional wrong flag from XOR is expected. The report always shows the key and the path (`via base64 -> xor key 'KEY'`) so each one can be judged. With 1 byte of proof, the longest key found is one byte shorter than the known start: 6 for `sample{`, 7 for `academy{`, 8 for `hkcert26{`. The repeating-key method only works when the data starts with the flag. Each search tries XOR on at most 60 results, nearest first. Worst case measured: a 60 KB text of 1,000 random base64 lines takes about 6.5 seconds. The whole-file check is `xor_file` and runs on text and unknown data.
 
 ### Phase 3: File basics → v0.3
 
@@ -373,6 +376,10 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-11 | Chain limit 6; a result under 90% readable is a dead end; 5,000 results per search | Claude's choice. Real challenges rarely stack more than a few layers, and the limits keep a search fast | 10 |
 | 2026-11-11 | Brute decoders: Caesar (25 shifts), ROT47, Atbash, reverse | Claude's choice. These are the ones beginner challenges actually use | 11 |
 | 2026-11-11 | No rotation straight after another rotation; reverse is allowed anywhere | Claude's choice. rot3 then rot5 is just rot8, so chaining them adds only noise and time | 11 |
+| 2026-11-11 | XOR: single-byte keys and repeating keys from the known flag start | Isaac's choice. Covers most beginner XOR challenges | 12 |
+| 2026-11-11 | A repeating key needs 1 byte of proof | Isaac's choice. Finds keys one byte longer than the 2-byte rule would; Isaac accepts the occasional fake flag | 12 |
+| 2026-11-11 | XOR is tried on decoded bytes and on whole files up to 64 KB | Isaac's choice. A challenge may hand over the XORed bytes as a file | 12 |
+| 2026-11-11 | XOR is allowed after a rotation step | Isaac's choice. Isaac's call, against Claude's recommendation | 12 |
 
 ## 9. Plan change log
 

@@ -119,6 +119,42 @@ class BruteDecoders(unittest.TestCase):
         self.assertLess(time.perf_counter() - started, 2.0)
 
 
+class Xor(unittest.TestCase):
+    """Step 12: single-byte keys are all tried; a repeating key is worked out from the flag's known start."""
+
+    STARTS = decoding.known_starts("sample")
+
+    def attack(self, data):
+        return list(decoding.xor_attacks(data, PATTERN, self.STARTS))
+
+    def test_single_byte_key(self):
+        self.assertEqual(self.attack(make_samples.xor(b"junk sample{one} junk", b"\x42")), [("xor key 0x42", "sample{one}")])
+
+    def test_repeating_key_needs_the_flag_at_the_start(self):
+        self.assertEqual(self.attack(make_samples.xor(b"sample{at_the_start}", b"KEY")), [("xor key 'KEY'", "sample{at_the_start}")])
+        self.assertEqual(self.attack(make_samples.xor(b"junk sample{later}", b"KEY")), [])
+
+    def test_key_length_limit_is_one_byte_of_proof(self):
+        # "sample{" is 7 known bytes; with 1 byte of proof the longest provable key is 6
+        self.assertEqual(len(self.attack(make_samples.xor(b"sample{six}", b"ABCDEF"))), 1)
+        self.assertEqual(self.attack(make_samples.xor(b"sample{seven}", b"ABCDEFG")), [])
+
+    def test_plain_data_is_not_reported_as_xor_with_a_zero_key(self):
+        self.assertEqual(self.attack(b"sample{already_plain}"), [])
+
+    def test_long_data_is_skipped(self):
+        self.assertEqual(self.attack(make_samples.xor(b"sample{big}", b"\x42") + bytes(decoding.XOR_MAX_LENGTH)), [])
+
+    def test_noise_gives_no_flag(self):
+        self.assertEqual(self.attack(make_samples.noise(20000)), [])
+
+    def test_xor_is_allowed_after_a_rotation_step(self):
+        # Isaac's choice in Step 12: rot13 of a hex string, then hex, then XOR is a chain the search follows
+        hidden = make_samples.caesar(make_samples.xor(b"sample{rot_then_xor}", b"\x05").hex().encode(), 13)
+        hits = decoding.search(hidden, PATTERN, starts=self.STARTS)
+        self.assertEqual(hits, [("sample{rot_then_xor}", ["rot13", "hex", "xor key 0x05"])])
+
+
 class Pieces(unittest.TestCase):
     def test_whole_text_lines_and_long_words_are_all_tried(self):
         text = b"first line here\nsecond aGVsbG8gd29ybGQh end\n"
