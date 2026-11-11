@@ -1,9 +1,10 @@
 """The decoders, and the search that tries them on a piece of text.
 
 A decoder takes bytes and yields (label, decoded bytes) for each way it can decode them.
-Every decoder here is strict: it first checks that the input looks right (hex needs an even
-number of hex digits, base32 needs A-Z and 2-7...) and says no fast when it doesn't. That
-strictness is what keeps wrong guesses out of the results.
+Most decoders are strict: they first check that the input looks right (hex needs an even
+number of hex digits, base32 needs A-Z and 2-7...) and say no fast when it doesn't. That
+strictness is what keeps wrong guesses out of the results. The brute decoders (caesar, rot47,
+atbash, reverse) accept anything, so the search limits how they combine.
 
 To add a decoder: write a function below and put @decoder("name") on it.
 """
@@ -19,15 +20,16 @@ from typing import Callable
 @dataclass
 class Decoder:
     name: str
-    decode: Callable   # decode(bytes) -> yields (label, bytes)
+    decode: Callable        # decode(bytes) -> yields (label, bytes)
+    family: str = "strict"  # "strict", "rotation" (caesar, rot47, atbash) or "reverse"
 
 
 DECODERS: list[Decoder] = []
 
 
-def decoder(name):
+def decoder(name, family="strict"):
     def register(function):
-        DECODERS.append(Decoder(name, function))
+        DECODERS.append(Decoder(name, function, family))
         return function
     return register
 
@@ -158,6 +160,48 @@ def morse_decode(data):
         yield "morse", " ".join(words).encode()
 
 
+# ---------------------------------------------------------------- the brute decoders
+#
+# These are different: they "work" on any text at all, so they can't refuse wrong input.
+# Caesar alone gives 25 results for every piece. The search therefore limits them:
+# a rotation is never tried straight after another rotation (rot3 then rot5 is just rot8).
+
+_LOWER = bytes(range(97, 123))
+_UPPER = bytes(range(65, 91))
+CAESAR = {shift: bytes.maketrans(_LOWER + _UPPER,
+                                 _LOWER[shift:] + _LOWER[:shift] + _UPPER[shift:] + _UPPER[:shift])
+          for shift in range(1, 26)}
+ATBASH = bytes.maketrans(_LOWER + _UPPER, _LOWER[::-1] + _UPPER[::-1])
+ROT47 = bytes.maketrans(bytes(range(33, 127)), bytes(range(80, 127)) + bytes(range(33, 80)))
+_HAS_LETTERS = re.compile(rb"[A-Za-z]")
+
+
+@decoder("reverse", family="reverse")
+def reverse_decode(data):
+    yield "reverse", data[::-1]
+
+
+@decoder("caesar", family="rotation")
+def caesar_decode(data):
+    """Every letter moved along the alphabet. rot13 is the famous one; all 25 shifts are tried."""
+    if _HAS_LETTERS.search(data):
+        for shift in range(1, 26):
+            yield f"rot{shift}", data.translate(CAESAR[shift])
+
+
+@decoder("rot47", family="rotation")
+def rot47_decode(data):
+    """Like rot13, but over all 94 printable characters, so digits and punctuation move too."""
+    yield "rot47", data.translate(ROT47)
+
+
+@decoder("atbash", family="rotation")
+def atbash_decode(data):
+    """The alphabet backwards: a becomes z, b becomes y."""
+    if _HAS_LETTERS.search(data):
+        yield "atbash", data.translate(ATBASH)
+
+
 # ---------------------------------------------------------------- what to try decoding
 
 _TOKEN = re.compile(rb"[A-Za-z0-9+/_\-]{12,}={0,2}")
@@ -193,6 +237,7 @@ def pieces(data):
 DEFAULT_CHAIN = 6      # the longest chain of decodings to try
 MAX_RESULTS = 5000     # stop one search after this many decoded results
 GARBAGE_BELOW = 0.9    # a result less readable than this is a dead end and isn't decoded further
+BRUTE_MAX_LENGTH = 20_000   # brute decoders skip pieces longer than this
 
 
 def search(piece, pattern, max_chain=DEFAULT_CHAIN):
@@ -206,13 +251,17 @@ def search(piece, pattern, max_chain=DEFAULT_CHAIN):
     """
     hits, flags_found = [], set()
     seen = {piece}
-    queue = deque([(piece, [])])
+    queue = deque([(piece, [], False)])
     results_made = 0
     while queue:
-        data, steps = queue.popleft()
+        data, steps, after_rotation = queue.popleft()
         if len(steps) >= max_chain:
             continue
         for item in DECODERS:
+            if item.family != "strict" and (len(data) > BRUTE_MAX_LENGTH or readable_share(data) < GARBAGE_BELOW):
+                continue   # brute decoders are for text, and too slow on very long pieces
+            if item.family == "rotation" and after_rotation:
+                continue
             try:
                 results = list(item.decode(data))
             except Exception:   # a decoder choking on odd input is a "no", not a crash
@@ -229,7 +278,7 @@ def search(piece, pattern, max_chain=DEFAULT_CHAIN):
                         flags_found.add(flag)
                         hits.append((flag, path))
                 if readable_share(decoded) >= GARBAGE_BELOW:
-                    queue.append((decoded, path))
+                    queue.append((decoded, path, item.family == "rotation"))
                 if results_made >= MAX_RESULTS:
                     return hits
     return hits
