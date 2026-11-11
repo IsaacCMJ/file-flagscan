@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Phase 1: Step 3 done, Step 4 is next · **Version:** none yet · **Last updated:** 2026-11-11
+> **Status:** Phase 1: Step 4 done, Step 5 is next · **Version:** none yet · **Last updated:** 2026-11-11
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -164,9 +164,10 @@ ctf-toolkit/
 - **Done when:** a PNG, a JPEG, a zip and a text file each report their real type and their own next actions. A PNG renamed to `.txt` is still reported as a PNG. Editing a next action in the config changes the output with no code change.
 - **Idea to learn:** magic bytes, and why the first bytes identify a file when the extension doesn't.
 
-#### ☐ Step 4: Flag search
+#### ☑ Step 4: Flag search
 - **Goal:** search each file's raw bytes for flags that start with the prefix given on the command line.
-- **You decide:** which characters may appear inside the braces; whether upper and lower case must match; how a found flag is shown.
+- **Decided (2026-11-11, Claude's recommended choices while Isaac was away; change any of them):** inside the braces, 1 to 200 printable characters with no spaces and no braces. The prefix matches in upper or lower case. Each different flag is shown once per file as `[+]`, with the offset where it first appears.
+- **Notes:** the search is on raw bytes only. A flag that is encoded, compressed or stored as UTF-16 is not found yet; those belong to later steps. A prefix also matches at the end of a longer word (`xacademy{...}` reports `academy{...}`).
 - **Claude builds:** the matcher built from the command-line prefix; the search; flags in the report.
 - **Done when:** a file containing `hkcert26{test_flag}` reports it when run with `hkcert26`, and reports nothing when run with `academy`.
 - **Idea to learn:** regular expressions; why the search runs on bytes; the trade-off between missing flags and reporting fake ones.
@@ -343,6 +344,8 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-11 | Each next action says what to do and gives the command, with the file's name filled in | Isaac's choice | 3 |
 | 2026-11-11 | The tool gets logic for the right next move, added to over time: each check gives advice that fits what it saw, and an advisor runs after the checks | Isaac: "it is important to implement logic inside the tool like what's the correct next move and we can add on more about it on going" | 8, all checks |
 | 2026-11-11 | Rules are written in code first (one small function each); simple ones can move to the config later | Isaac's choice | 8 |
+| 2026-11-11 | From Step 4 on, Claude takes its own recommended choice at each decision and marks it as such | Isaac: "just take your recommend choice, don't ask for my input as i will be sleeping". Each step still gets its own pull request for Isaac to check and merge | 4 onward |
+| 2026-11-11 | Flag search: printable characters inside the braces (no spaces or braces, up to 200); prefix case doesn't matter; each flag once per file with its offset | Claude's choice. Printable-only keeps binary noise from looking like a flag; ignoring case catches `FLAG{` vs `flag{` | 4 |
 
 ## 9. Plan change log
 
