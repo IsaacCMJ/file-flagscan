@@ -47,9 +47,12 @@ class TerminalReporter:
 
     def file(self, target, findings):
         """One block: the file, its findings in the order found, then the next actions as a to-do list."""
-        self.files += 1
+        if target.depth == 0:
+            self.files += 1  # things found inside a file get a block too, but aren't counted as files
         self._say()
         self._say(f"[{target.name}] {len(target.data):,} bytes")
+        if target.origin:
+            self._say(f"  found inside: {target.origin}")
         if not findings:
             self._say("  nothing found")
         for finding in findings:
