@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Phase 2 in progress: Step 10 done, Step 11 is next · **Version:** v0.1 · **Last updated:** 2026-11-11
+> **Status:** Phase 2 in progress: Step 11 done, Step 12 is next · **Version:** v0.1 · **Last updated:** 2026-11-11
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -217,7 +217,7 @@ The command takes files only for now. How pasted text gets in is decided at the 
 |---|---|---|---|---|
 | ☑ | 9. Single decoders | Decode one layer: base64, hex, binary, decimal... | Which encodings; how strict each one is | Each one-layer sample gives its flag |
 | ☑ | 10. Decoder chains | Handle stacked layers (base64 of hex of...) | Longest chain; what counts as garbage; chains through the engine's queue, or a search inside one check | A 3-layer sample is solved and the output shows the path |
-| ☐ | 11. Brute decoders | Caesar/ROT13, ROT47, Atbash, reverse | Which ones; the rule that stops them multiplying | A ROT13 + base64 sample is solved. Random text gives no flag |
+| ☑ | 11. Brute decoders | Caesar/ROT13, ROT47, Atbash, reverse | Which ones; the rule that stops them multiplying | A ROT13 + base64 sample is solved. Random text gives no flag |
 | ☐ | 12. XOR | Single-byte keys; short repeating keys from the known flag start | How much proof before a key is trusted | XOR samples are solved. Noise samples give no fake flags |
 | ☐ | 13. Readable results | With no flag, show the most English-looking results | How to score; how many to show | Morse and ROT13-sentence samples show the right text first |
 
@@ -226,6 +226,9 @@ The command takes files only for now. How pasted text gets in is decided at the 
 
 - **Step 10 decided (2026-11-11, Claude's recommended choices while Isaac was away; change any of them):** chains are a search inside the `decode` check, not something passed through the engine's queue. The longest chain is 6 decodings (`chain` under `[limits]` in `flagscan.toml`). A result that is less than 90% readable characters is garbage: it is still checked for a flag, but nothing is decoded on top of it. One search stops after 5,000 decoded results.
   **Notes:** the search goes level by level, so the shortest chain that reaches a flag is the one reported, and the report shows it (`via base32 -> base64 -> hex`). The engine's queue stays for files found inside files; using it for every decoding step would print one report block per intermediate result.
+
+- **Step 11 decided (2026-11-11, Claude's recommended choices while Isaac was away; change any of them):** the brute decoders are Caesar with all 25 shifts (shown as `rot1` to `rot25`, so `rot13` is the usual one), ROT47, Atbash and reverse. The rule that stops them multiplying: a rotation (Caesar, ROT47, Atbash) is never tried straight after another rotation. Reverse may come anywhere. Brute decoders only run on readable text of up to 20,000 characters.
+  **Notes:** a Caesar shift of 3 is reported as `rot23`, the shift that undoes it. Atbash followed by rot13 needs two rotations in a row, so it is deliberately not found. With a short prefix such as `ctf`, a Caesar shift can turn three unrelated letters before a `{` into the prefix and report a fake flag; a longer prefix makes that very unlikely.
 
 ### Phase 3: File basics → v0.3
 
@@ -368,6 +371,8 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-11 | A check that declares file types is skipped for other types | Claude's choice. One default sequence can list every check without each file type needing its own list | 9 |
 | 2026-11-11 | Decoder chains are searched inside the decode check; the engine's queue is kept for files inside files | Claude's choice. A chain should show as one line with its path, not as a block per intermediate result | 10 |
 | 2026-11-11 | Chain limit 6; a result under 90% readable is a dead end; 5,000 results per search | Claude's choice. Real challenges rarely stack more than a few layers, and the limits keep a search fast | 10 |
+| 2026-11-11 | Brute decoders: Caesar (25 shifts), ROT47, Atbash, reverse | Claude's choice. These are the ones beginner challenges actually use | 11 |
+| 2026-11-11 | No rotation straight after another rotation; reverse is allowed anywhere | Claude's choice. rot3 then rot5 is just rot8, so chaining them adds only noise and time | 11 |
 
 ## 9. Plan change log
 

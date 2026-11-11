@@ -89,6 +89,36 @@ class Chains(unittest.TestCase):
         self.assertEqual(decoding.search(b"The quick brown fox jumps over the lazy dog", PATTERN), [])
 
 
+class BruteDecoders(unittest.TestCase):
+    """Step 11: caesar, rot47, atbash and reverse work on anything, so the search must rein them in."""
+
+    def test_two_rotations_in_a_row_are_never_tried(self):
+        # rot5 of rot8 text is only reachable as the single step rot13
+        text = make_samples.caesar(make_samples.caesar(b"sample{twice_rotated}", 5), 8)
+        self.assertEqual(decoding.search(text, PATTERN), [("sample{twice_rotated}", ["rot13"])])
+        # atbash then rot13 really does need two rotations in a row, so it is deliberately not found
+        text = make_samples.caesar(make_samples.atbash(b"sample{two_kinds}"), 13)
+        self.assertEqual(decoding.search(text, PATTERN), [])
+
+    def test_a_rotation_may_follow_a_strict_decoder_or_reverse(self):
+        text = make_samples.caesar(b"sample{backwards_and_rotated}", 13)[::-1]
+        (flag, steps), = decoding.search(text, PATTERN)
+        self.assertEqual(flag, "sample{backwards_and_rotated}")
+        self.assertEqual(sorted(steps), ["reverse", "rot13"])
+
+    def test_plain_writing_and_noise_give_no_flag(self):
+        for name in ("ordinary_writing.txt", "noise.dat", "almost_flags.txt"):
+            _, out, _ = run("sample", sample(name))
+            self.assertNotIn("[+]", out, name)
+
+    def test_brute_decoders_stay_fast_on_a_long_text(self):
+        import time
+        text = (b"The quick brown fox jumps over the lazy dog. " * 40)
+        started = time.perf_counter()
+        decoding.search(text, PATTERN)
+        self.assertLess(time.perf_counter() - started, 2.0)
+
+
 class Pieces(unittest.TestCase):
     def test_whole_text_lines_and_long_words_are_all_tried(self):
         text = b"first line here\nsecond aGVsbG8gd29ybGQh end\n"

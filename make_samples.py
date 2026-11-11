@@ -119,6 +119,48 @@ SAMPLES += [
 ]
 
 
+def caesar(data, shift):
+    """Move every letter `shift` places along the alphabet (rot13 is shift 13)."""
+    moved = bytearray()
+    for byte in data:
+        if 97 <= byte <= 122:
+            byte = (byte - 97 + shift) % 26 + 97
+        elif 65 <= byte <= 90:
+            byte = (byte - 65 + shift) % 26 + 65
+        moved.append(byte)
+    return bytes(moved)
+
+
+def rot47(data):
+    return bytes((b - 33 + 47) % 94 + 33 if 33 <= b <= 126 else b for b in data)
+
+
+def atbash(data):
+    return bytes(219 - b if 97 <= b <= 122 else 155 - b if 65 <= b <= 90 else b for b in data)
+
+
+# Step 11: brute decoders
+SAMPLES += [
+    text_sample("rot13.txt", "sample{Rot_Thirteen}", caesar(b"sample{Rot_Thirteen}", 13),
+                "rot13, capitals kept", "rot13"),
+    text_sample("caesar_shift_3.txt", "sample{shifted_by_three}", caesar(b"sample{shifted_by_three}", 3),
+                "a Caesar shift of 3 is undone by a shift of 23", "rot23",
+                before=b"Wkh iodj lv ", after=b"\n"),
+    text_sample("rot13_then_base64.txt", "sample{rot_inside_base64}",
+                base64.b64encode(caesar(b"sample{rot_inside_base64}", 13)),
+                "base64 of rot13 text", "base64 -> rot13"),
+    text_sample("reversed_base64.txt", "sample{written_backwards}",
+                base64.b64encode(b"sample{written_backwards}")[::-1],
+                "base64 written backwards", "reverse -> base64"),
+    text_sample("reversed.txt", "sample{mirror}", b"sample{mirror}"[::-1],
+                "the flag simply written backwards", "reverse"),
+    text_sample("atbash.txt", "sample{alphabet_backwards}", atbash(b"sample{alphabet_backwards}"),
+                "atbash: a becomes z", "atbash"),
+    text_sample("rot47.txt", "sample{r0t_47!}", rot47(b"sample{r0t_47!}"),
+                "rot47 moves digits and punctuation too", "rot47"),
+]
+
+
 def build(folder=SAMPLES_DIR):
     """Write every sample into the folder and return the folder."""
     folder = Path(folder)
