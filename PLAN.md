@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Phase 1: Step 1 done, Step 2 is next · **Version:** none yet · **Last updated:** 2026-11-10
+> **Status:** Phase 1: Step 2 done, Step 3 is next · **Version:** none yet · **Last updated:** 2026-11-11
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -148,12 +148,13 @@ ctf-toolkit/
   tests/          (arrives in Step 5)
 ```
 
-#### ☐ Step 2: Target, Finding and the per-file report
+#### ☑ Step 2: Target, Finding and the per-file report
 - **Goal:** fix the two shapes everything else passes around, and print one report block per file.
-- **You decide:** what a Finding records (for example: kind, message, where, how it was reached); the kinds (flag / note / warning / next action / new data); how a file's report block looks on screen.
-- **Claude builds:** the two small data classes and a terminal reporter.
-- **Done when:** scanning two files prints two separate blocks, each showing hand-made test findings the way you designed them.
+- **Decided (2026-11-11):** the look is symbols (`[+]` flag, `[!]` warning, `[*]` note, `[~]` new data), in the order found, then the next actions as a numbered to-do list under `[>] Suggested next actions`. Five kinds of Finding: flag, note, warning, next action, new data. A Finding records six things: kind, message, check, where, how, data. Colour: flags green, warnings yellow, switched off when the output is piped or saved.
+- **Claude builds:** the two small data classes (`toolkit/model.py`) and a terminal reporter (`toolkit/report.py`).
+- **Done when:** scanning two files prints two separate blocks, each showing hand-made test findings the way you designed them. `--demo` adds one hand-made finding of each kind to every file.
 - **Idea to learn:** keeping "finding things" separate from "showing things".
+- **Notes:** `[~]` for new data was Claude's pick, since the previews didn't show one. A file that exists but can't be read gets a warning in its own block, and the other files are still scanned. No real checks exist yet, so without `--demo` each block carries one note saying so.
 
 #### ☐ Step 3: File type and next actions
 - **Goal:** for each file, say what it really is (from its first bytes, not its extension) and list what could be done next.
@@ -301,6 +302,8 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 - Vigenère when the flag's start is known
 - Passphrase-based PNG tools (OpenStego, Stegosuite)
 - HTML report
+- A confidence mark (sure / maybe) on flags reached by guessing, such as XOR or Caesar
+- Very large files: a Target holds the whole file in memory, which won't suit a multi-gigabyte disk image
 
 ## 8. Decision log
 
@@ -317,6 +320,10 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-10 | The project goes on GitHub in Isaac's existing "unifile detection" repository, which Isaac renames to `ctf-file-flagscan` | Isaac's choice | 1 |
 | 2026-11-10 | Every step arrives as its own branch and pull request. Merging it is Isaac's sign-off on the step | Isaac's choice | all |
 | 2026-11-10 | GitHub work goes through the website and plain `git push`. GitHub's `gh` tool is not installed | Isaac's choice | all |
+| 2026-11-11 | Report look: symbols, in the order found, then the next actions as a numbered to-do list | Isaac: "symbols actually looks like a security tool", with the suggested next actions as a to-do list | 2 |
+| 2026-11-11 | Five kinds of Finding: flag, note, warning, next action, new data. "Skipped" and "crashed" wait for Step 7 | Isaac's choice. Adding a kind later is a small change | 2 |
+| 2026-11-11 | A Finding records six things: kind, message, check, where, how, data | Isaac's choice. "Where" and "how" stay separate so they can be shown or exported on their own | 2 |
+| 2026-11-11 | Colour: flags green, warnings yellow, off when the output is piped or saved | Isaac's choice | 2 |
 
 ## 9. Plan change log
 
