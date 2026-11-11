@@ -35,12 +35,17 @@ def sequence_for(type_key, profile, config):
     return sequences.get(type_key, {}).get(profile, default[profile])
 
 
-def run_checks(target, names, checks, context):
-    """Run the named checks on one target, in order. A check that crashes becomes a warning."""
+def run_checks(target, names, checks, context, type_key=None):
+    """Run the named checks on one target, in order. A check that crashes becomes a warning.
+
+    A check that declares file types is skipped for any other type, so one list can serve every file.
+    """
     findings = []
     for name in names:
         if name not in checks:
             findings.append(Finding(Kind.WARNING, f"the config names a check that doesn't exist: {name}", check="engine"))
+            continue
+        if checks[name].types and type_key not in checks[name].types:
             continue
         try:
             findings.extend(checks[name].run(target, context))
@@ -60,7 +65,7 @@ def scan(first, context, checks, profile="quick"):
         target = queue.popleft()
         examined += 1
         type_key, _ = identify(target.data)
-        findings = run_checks(target, sequence_for(type_key, profile, context.config), checks, context)
+        findings = run_checks(target, sequence_for(type_key, profile, context.config), checks, context, type_key)
         for finding in list(findings):
             child = finding.data if finding.kind is Kind.DATA else None
             if child is None:

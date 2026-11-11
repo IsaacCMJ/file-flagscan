@@ -7,6 +7,7 @@ Every sample is listed once, in SAMPLES, together with what the tool must say ab
 The tests read the same list, so a sample and its expected result can't drift apart.
 All sample flags use the prefix "sample".
 """
+import base64
 import io
 import random
 import sys
@@ -39,6 +40,7 @@ class Sample:
     type: str                 # what the tool must call it
     flags: list = field(default_factory=list)   # the flags it must report, in order
     about: str = ""           # the trick this sample exists to test
+    how: str = ""             # if set, the "via ..." the report must show for the flag
 
 
 SAMPLES = [
@@ -62,6 +64,37 @@ SAMPLES = [
     Sample("png_named.txt", b"\x89PNG\r\n\x1a\n" + noise(300), "PNG image", [],
            "a PNG with a .txt name: the first bytes decide, not the name"),
     Sample("empty.dat", b"", "empty file", [], "a file with nothing in it"),
+]
+
+
+def text_sample(name, flag, encoded, about, how, before=b"", after=b"\n"):
+    """A text file holding one encoded flag, optionally with ordinary writing around it."""
+    return Sample(name, before + encoded + after, "text", [flag], about, how)
+
+
+# Step 9: one layer of encoding
+SAMPLES += [
+    text_sample("base64.txt", "sample{one_layer_base64}", base64.b64encode(b"sample{one_layer_base64}"),
+                "base64 as the whole file", "base64"),
+    text_sample("base64_no_padding.txt", "sample{padding_cut}", base64.b64encode(b"sample{padding_cut}").rstrip(b"="),
+                "base64 with its = padding cut off", "base64"),
+    text_sample("base64_in_a_sentence.txt", "sample{inside_a_sentence}", base64.b64encode(b"sample{inside_a_sentence}"),
+                "base64 as one word inside ordinary writing", "base64", before=b"The password you want is ", after=b" ok?\n"),
+    text_sample("base32.txt", "sample{base32_here}", base64.b32encode(b"sample{base32_here}"),
+                "base32", "base32"),
+    text_sample("hex_line.txt", "sample{hex_on_its_own_line}", b"sample{hex_on_its_own_line}".hex().encode(),
+                "hex on one line of a longer note", "hex", before=b"Intercepted message follows.\n", after=b"\nEnd of message.\n"),
+    text_sample("hex_spaced.txt", "sample{spaced_hex}", b"sample{spaced_hex}".hex(" ").encode(),
+                "hex written as pairs with spaces", "hex"),
+    text_sample("binary.txt", "sample{ones_and_zeros}", " ".join(f"{b:08b}" for b in b"sample{ones_and_zeros}").encode(),
+                "binary, eight bits per character", "binary"),
+    text_sample("decimal.txt", "sample{char_codes}", " ".join(str(b) for b in b"sample{char_codes}").encode(),
+                "decimal character codes", "decimal"),
+    text_sample("url.txt", "sample{percent_encoded}", "".join(f"%{b:02x}" for b in b"sample{percent_encoded}").encode(),
+                "URL (percent) encoding", "url"),
+    Sample("ordinary_writing.txt", b"Meeting notes: the deadline moved to Friday, and nobody should panic about it.\n"
+           b"Remember to bring 12 chairs, 3 tables and the long extension cable from room 204.\n", "text", [],
+           "plain writing must not decode into a flag"),
 ]
 
 
