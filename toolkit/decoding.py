@@ -306,9 +306,10 @@ def english_score(data):
     if not letters:
         return 0.0
     letter_score = (sum(_LETTER_WEIGHT[char] for char in letters) / len(letters) + 1.75) / 0.5
-    word_share = sum(len(word) for word in re.findall(r"[a-z]+", text) if word in KNOWN_WORDS) / len(letters)
-    if word_share < ENOUGH_KNOWN_WORDS:
-        return 0.0
+    known = [word for word in re.findall(r"[a-z]+", text) if word in KNOWN_WORDS]
+    word_share = sum(len(word) for word in known) / len(letters)
+    if word_share < ENOUGH_KNOWN_WORDS or len(known) < 2:
+        return 0.0   # one known word can be chance (a piece of a flag such as Rot_Thirteen); two is a message
     return letter_score + word_share
 
 
