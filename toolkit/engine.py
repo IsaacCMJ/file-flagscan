@@ -47,6 +47,8 @@ def run_checks(target, names, checks, context, type_key=None):
             continue
         if checks[name].types and type_key not in checks[name].types:
             continue
+        if name in target.skip_checks:
+            continue
         try:
             findings.extend(checks[name].run(target, context))
             ran.append(name)
