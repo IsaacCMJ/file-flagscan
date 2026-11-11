@@ -1,4 +1,19 @@
-# flagscan's settings. Edit the text here to change what the tool tells you; no code changes needed.
+# flagscan's settings. Edit the text here to change what the tool does and tells you; no code changes needed.
+
+# The search sequence: which checks run, and in what order. "python flagscan.py --list" shows every check.
+# Each line is a profile. "quick" is used unless you add --profile full to the command.
+# A file type can have its own lists, for example:
+#   [sequence.png]
+#   quick = ["file_type", "flag_search"]
+# A type without its own lists uses the default ones.
+[sequence.default]
+quick = ["file_type", "flag_search"]
+full = ["file_type", "flag_search"]
+
+# What stops a scan from running forever.
+[limits]
+depth = 3        # how deep to follow data found inside data (a file in a zip in a file...)
+targets = 200    # the most things one file's scan may examine
 
 # What you could do next, for each file type the tool recognises.
 # {file} is replaced by the name of the file being scanned.

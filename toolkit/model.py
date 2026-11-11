@@ -18,6 +18,7 @@ class Target:
     name: str           # what the report calls it
     data: bytes         # its contents, held in memory
     origin: str = ""    # how we got to it; empty for a file you passed in
+    depth: int = 0      # 0 for a file you passed in, 1 for something found inside it, and so on
 
 
 @dataclass

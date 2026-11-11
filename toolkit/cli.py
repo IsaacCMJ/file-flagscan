@@ -7,12 +7,14 @@ import sys
 from .checks import load_checks
 from .config import ConfigError, load_config
 from .demo import demo_findings
+from .engine import SequenceError, profiles, scan
 from .model import Context, Finding, Kind, Target
 from .report import TerminalReporter
 
 USAGE = """\
 usage:   python flagscan.py <flag prefix> <file> [more files]
 example: python flagscan.py hkcert26 chall.png notes.txt
+         python flagscan.py hkcert26 chall.png --profile full
          python flagscan.py --list        shows every check the tool has
 
 The flag prefix is the part of a flag before the braces: for hkcert26{...} type hkcert26."""
@@ -69,6 +71,7 @@ def main(argv=None):
     parser.add_argument("-h", "--help", action="store_true")
     parser.add_argument("--demo", action="store_true")  # show one hand-made finding of each kind
     parser.add_argument("--list", action="store_true")
+    parser.add_argument("--profile", default="quick")
     parser.add_argument("prefix", nargs="?")
     parser.add_argument("files", nargs="*")
     try:
@@ -85,7 +88,10 @@ def main(argv=None):
         return 2
     try:
         context = Context(prefix=args.prefix, config=load_config())
-    except ConfigError as problem:
+        if args.profile not in profiles(context.config):
+            known = ", ".join(profiles(context.config)) or "none"
+            raise SequenceError(f"the config has no profile called {args.profile} (it has: {known})")
+    except (ConfigError, SequenceError) as problem:
         print(f"error: {problem}", file=sys.stderr)
         return 2
 
@@ -101,10 +107,9 @@ def main(argv=None):
             reporter.file(Target(name=path, data=b""), [unread])
             continue
         if args.demo:
-            findings = demo_findings(target, args.prefix)
-        else:
-            # every check, in name order; Step 7 replaces this with the sequence from the config
-            findings = [finding for name in sorted(checks) for finding in checks[name].run(target, context)]
-        reporter.file(target, findings)
+            reporter.file(target, demo_findings(target, args.prefix))
+            continue
+        for examined, findings in scan(target, context, checks, args.profile):
+            reporter.file(examined, findings)
     reporter.summary()
     return 0

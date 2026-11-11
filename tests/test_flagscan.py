@@ -7,7 +7,7 @@ from pathlib import Path
 
 import make_samples
 from tests.helpers import blocks, run, sample
-from toolkit import checks
+from toolkit import checks, engine
 from toolkit.config import ConfigError, load_config
 from toolkit.model import Context, Finding, Kind, Target
 from toolkit.report import TerminalReporter
@@ -173,13 +173,15 @@ class Registry(unittest.TestCase):
             "    return [Finding(Kind.NOTE, 'the throwaway check ran')]\n")
         try:
             _, listing, _ = run("--list")
-            _, report, _ = run(PREFIX, sample("noise.dat"))
+            # since Step 7 a check runs once the config's sequence names it
+            context = Context(prefix=PREFIX, config={"sequence": {"default": {"quick": ["throwaway"]}}})
+            (_, findings), = engine.scan(Target("f", b"x"), context, checks.load_checks())
         finally:
             new_file.unlink()
             checks.REGISTRY.pop("throwaway", None)
             sys.modules.pop("toolkit.checks.throwaway_for_test", None)
         self.assertIn("throwaway", listing)
-        self.assertIn("[*] the throwaway check ran", report)
+        self.assertEqual([finding.message for finding in findings], ["the throwaway check ran"])
 
 
 if __name__ == "__main__":
