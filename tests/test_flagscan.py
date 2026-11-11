@@ -1,14 +1,15 @@
-"""Tests for everything built in Steps 1 to 4. Each class covers one step."""
+"""Tests for everything built in Steps 1 to 6. Each class covers one step."""
 import io
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 import make_samples
 from tests.helpers import blocks, run, sample
+from toolkit import checks
 from toolkit.config import ConfigError, load_config
-from toolkit.filetype import file_type_findings
-from toolkit.model import Finding, Kind, Target
+from toolkit.model import Context, Finding, Kind, Target
 from toolkit.report import TerminalReporter
 
 PREFIX = make_samples.PREFIX
@@ -116,7 +117,8 @@ class FileType(unittest.TestCase):
         self.assertIn(f"zsteg -a {sample('picture.png')}", out)
 
     def test_actions_come_from_the_config_not_the_code(self):
-        findings = file_type_findings(Target("a.png", b"\x89PNG\r\n\x1a\n"), {"png": ["my own advice for {file}"]})
+        context = Context(prefix=PREFIX, config={"next_actions": {"png": ["my own advice for {file}"]}})
+        findings = checks.load_checks()["file_type"].run(Target("a.png", make_samples.SAMPLES[7].data), context)
         self.assertEqual([f.message for f in findings if f.kind is Kind.NEXT], ["my own advice for a.png"])
 
     def test_broken_or_missing_config_is_an_error(self):
@@ -150,6 +152,34 @@ class FlagSearch(unittest.TestCase):
     def test_flag_shows_where_it_was_found(self):
         _, out, _ = run(PREFIX, sample("plain_flag.txt"))
         self.assertIn("found in: offset 0xc, via plain sight", out)
+
+
+class Registry(unittest.TestCase):
+    """Step 6: a file dropped into toolkit/checks/ becomes a check, with nothing else edited."""
+
+    def test_list_shows_the_checks(self):
+        code, out, _ = run("--list")
+        self.assertEqual(code, 0)
+        self.assertIn("file_type", out)
+        self.assertIn("flag_search", out)
+
+    def test_a_new_file_becomes_a_check(self):
+        new_file = Path(checks.__file__).parent / "throwaway_for_test.py"
+        new_file.write_text(
+            "from ..model import Finding, Kind\n"
+            "from . import check\n\n"
+            "@check('throwaway', about='Only exists during one test')\n"
+            "def throwaway(target, context):\n"
+            "    return [Finding(Kind.NOTE, 'the throwaway check ran')]\n")
+        try:
+            _, listing, _ = run("--list")
+            _, report, _ = run(PREFIX, sample("noise.dat"))
+        finally:
+            new_file.unlink()
+            checks.REGISTRY.pop("throwaway", None)
+            sys.modules.pop("toolkit.checks.throwaway_for_test", None)
+        self.assertIn("throwaway", listing)
+        self.assertIn("[*] the throwaway check ran", report)
 
 
 if __name__ == "__main__":

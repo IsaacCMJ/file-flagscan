@@ -21,6 +21,13 @@ class Target:
 
 
 @dataclass
+class Context:
+    """What every check is told about the run."""
+    prefix: str     # the flag prefix from the command line
+    config: dict    # everything in flagscan.toml
+
+
+@dataclass
 class Finding:
     """One thing a check reports. Checks return these and never print."""
     kind: Kind

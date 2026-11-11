@@ -4,16 +4,16 @@ import os
 import re
 import sys
 
+from .checks import load_checks
 from .config import ConfigError, load_config
 from .demo import demo_findings
-from .filetype import file_type_findings
-from .flagsearch import flag_findings
-from .model import Finding, Kind, Target
+from .model import Context, Finding, Kind, Target
 from .report import TerminalReporter
 
 USAGE = """\
 usage:   python flagscan.py <flag prefix> <file> [more files]
 example: python flagscan.py hkcert26 chall.png notes.txt
+         python flagscan.py --list        shows every check the tool has
 
 The flag prefix is the part of a flag before the braces: for hkcert26{...} type hkcert26."""
 
@@ -53,10 +53,22 @@ def check_input(prefix, files):
         raise InputError("no such file: " + ", ".join(missing))
 
 
+def list_checks():
+    checks = load_checks()
+    width = max(len(name) for name in checks)
+    print(f"{len(checks)} checks:")
+    for name in sorted(checks):
+        item = checks[name]
+        types = ", ".join(item.types) or "any file"
+        needs = f"  (needs {', '.join(item.needs)})" if item.needs else ""
+        print(f"  {name.ljust(width)}  {item.speed}  {types}  {item.about}{needs}")
+
+
 def main(argv=None):
     parser = _Parser(prog="flagscan.py", add_help=False)
     parser.add_argument("-h", "--help", action="store_true")
     parser.add_argument("--demo", action="store_true")  # show one hand-made finding of each kind
+    parser.add_argument("--list", action="store_true")
     parser.add_argument("prefix", nargs="?")
     parser.add_argument("files", nargs="*")
     try:
@@ -64,16 +76,20 @@ def main(argv=None):
         if args.help:
             print(USAGE)
             return 0
+        if args.list:
+            list_checks()
+            return 0
         check_input(args.prefix, args.files)
     except InputError as problem:
         print(f"error: {problem}\n\n{USAGE}", file=sys.stderr)
         return 2
     try:
-        next_actions = load_config().get("next_actions", {})
+        context = Context(prefix=args.prefix, config=load_config())
     except ConfigError as problem:
         print(f"error: {problem}", file=sys.stderr)
         return 2
 
+    checks = load_checks()
     reporter = TerminalReporter()
     reporter.start(args.prefix)
     for path in args.files:
@@ -87,7 +103,8 @@ def main(argv=None):
         if args.demo:
             findings = demo_findings(target, args.prefix)
         else:
-            findings = file_type_findings(target, next_actions) + flag_findings(target, args.prefix)
+            # every check, in name order; Step 7 replaces this with the sequence from the config
+            findings = [finding for name in sorted(checks) for finding in checks[name].run(target, context)]
         reporter.file(target, findings)
     reporter.summary()
     return 0
