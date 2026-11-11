@@ -155,6 +155,42 @@ class Xor(unittest.TestCase):
         self.assertEqual(hits, [("sample{rot_then_xor}", ["rot13", "hex", "xor key 0x05"])])
 
 
+class ReadableResults(unittest.TestCase):
+    """Step 13: decoded results that read like language are shown, best first, even beside a flag."""
+
+    def readable_in(self, block):
+        marker = "[*] readable: "
+        return [line.strip()[len(marker):] for line in block.splitlines() if line.strip().startswith(marker)]
+
+    def test_every_sample_shows_exactly_its_readable_messages(self):
+        _, out, _ = run("sample", *(sample(s.name) for s in make_samples.SAMPLES))
+        report = blocks(out)
+        for s in make_samples.SAMPLES:
+            with self.subTest(sample=s.name, why=s.about):
+                self.assertEqual(self.readable_in(report[s.name]), s.readable)
+
+    def test_path_is_shown_under_the_message(self):
+        _, out, _ = run("sample", sample("base64_hint.txt"))
+        self.assertIn("[*] readable: look inside the second file for the key\n      found in: line 2, via base64", out)
+
+    def test_scoring_tells_language_from_gibberish(self):
+        score = decoding.english_score
+        self.assertGreater(score(b"The secret meeting is at noon by the old bridge"), decoding.READABLE_ENOUGH)
+        self.assertGreater(score(b"MAKE IT WORK"), decoding.READABLE_ENOUGH)
+        self.assertEqual(score(b"PDNH LW ZRUN"), 0.0, "a wrong caesar shift")
+        self.assertEqual(score(b"egdirb dlo eht yb noon ta si gniteem terces ehT"), 0.0, "English backwards")
+        self.assertEqual(score(b"c2FtcGxle29uZV9sYXllcl9iYXNlNjR9"), 0.0, "base64 is not language")
+        self.assertEqual(score(b"tiny"), 0.0)
+
+    def test_at_most_five_are_shown(self):
+        import base64
+        sentences = [f"this is message number {word} and it is the one".encode()
+                     for word in ("one", "two", "three", "four", "five", "six", "seven")]
+        text = "\n".join(base64.b64encode(s).decode() for s in sentences)
+        _, out, _ = run("sample", "--text", text)
+        self.assertEqual(out.count("[*] readable: "), 5)
+
+
 class Pieces(unittest.TestCase):
     def test_whole_text_lines_and_long_words_are_all_tried(self):
         text = b"first line here\nsecond aGVsbG8gd29ybGQh end\n"

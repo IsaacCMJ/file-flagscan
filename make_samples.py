@@ -41,6 +41,7 @@ class Sample:
     flags: list = field(default_factory=list)   # the flags it must report, in order
     about: str = ""           # the trick this sample exists to test
     how: str = ""             # if set, the "via ..." the report must show for the flag
+    readable: list = field(default_factory=list)   # the readable messages it must show, best first
 
 
 SAMPLES = [
@@ -178,6 +179,27 @@ SAMPLES += [
            "a 7-byte key leaves no byte of proof, so it is not recovered"),
     Sample("xor_raw.dat", xor(b"sample{raw_xored_file}", b"\xa7"), "unknown data", ["sample{raw_xored_file}"],
            "the XORed bytes handed over as a file, not as hex", "xor key 0xa7"),
+]
+
+
+def morse(text):
+    from toolkit.decoding import MORSE
+    codes = {letter: code for code, letter in MORSE.items()}
+    return " / ".join(" ".join(codes[char] for char in word) for word in text.upper().split()).encode()
+
+
+# Step 13: readable results (decoded messages that hold no flag)
+SAMPLES += [
+    Sample("morse_message.txt", morse("the password is butterfly") + b"\n", "text", [],
+           "a morse message with no flag in it", readable=["THE PASSWORD IS BUTTERFLY"]),
+    Sample("rot13_sentence.txt", caesar(b"The secret meeting is at noon by the old bridge", 13) + b"\n", "text", [],
+           "a rot13 sentence: 24 of the 25 shifts are gibberish and must not be shown",
+           readable=["The secret meeting is at noon by the old bridge"]),
+    Sample("base64_hint.txt", b"Note left on the desk:\n" + base64.b64encode(b"look inside the second file for the key") + b"\n",
+           "text", [], "a base64 hint on one line of a note", readable=["look inside the second file for the key"]),
+    Sample("decoy_and_hint.txt", b"sample{this_one_is_a_decoy}\n" + base64.b64encode(b"that flag is not the answer, the key is hidden") + b"\n",
+           "text", ["sample{this_one_is_a_decoy}"], "a flag in plain sight plus a decoded hint: both must be shown",
+           readable=["that flag is not the answer, the key is hidden"]),
 ]
 
 

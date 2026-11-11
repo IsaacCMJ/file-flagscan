@@ -263,6 +263,46 @@ def xor_attacks(data, pattern, starts):
                     yield _show_key(key), flag
 
 
+# ---------------------------------------------------------------- does it read like language?
+
+_LETTERS_AND_SPACES = _LOWER + _UPPER + b" _"
+# log10 of how often each letter appears in English text (e is common, z is rare)
+_LETTER_WEIGHT = dict(zip("abcdefghijklmnopqrstuvwxyz", (
+    -1.09, -1.82, -1.55, -1.37, -0.90, -1.66, -1.70, -1.21, -1.15, -2.82, -2.11, -1.40, -1.62,
+    -1.17, -1.12, -1.72, -3.02, -1.22, -1.20, -1.04, -1.55, -2.01, -1.62, -2.82, -1.70, -3.13)))
+COMMON_WORDS = frozenset("""the be to of and a in that have i it for not on with he as you do at this but his by
+from they we say her she or an will my one all would there their what so up out if about who get which go me
+when make can like time no just him know take into year your good some could them see other than then now look
+only come its over think also back after use two how our work first well way even new want because any these
+give day most us is are was were has had flag key password secret hidden here hello world find found answer code
+file inside second third message meeting hint open door next try under behind where""".split())
+
+READABLE_ENOUGH = 1.2    # the lowest total score that counts as readable
+ENOUGH_KNOWN_WORDS = 0.25   # at least this share of the letters must sit in common words
+
+
+def english_score(data):
+    """How much the data reads like English. Real sentences score about 1.4 to 2; gibberish under 1.
+
+    Two signals are added together. Letter frequency: English leans on e, t, a, o, and gibberish
+    doesn't (about 1.0 for English, 0.2 for random letters). Common words: the share of the
+    letters that sit in everyday words (0 to 1). Letter frequency alone is fooled by short text
+    and by English written backwards, so a result also needs enough common words to count.
+    """
+    data = data[:2000]
+    if len(data) < 8 or 1 - len(data.translate(None, _LETTERS_AND_SPACES)) / len(data) < 0.8:
+        return 0.0
+    text = data.decode("latin-1").lower()
+    letters = [char for char in text if char in _LETTER_WEIGHT]
+    if not letters:
+        return 0.0
+    letter_score = (sum(_LETTER_WEIGHT[char] for char in letters) / len(letters) + 1.75) / 0.5
+    word_share = sum(len(word) for word in re.findall(r"[a-z]+", text) if word in COMMON_WORDS) / len(letters)
+    if word_share < ENOUGH_KNOWN_WORDS:
+        return 0.0
+    return letter_score + word_share
+
+
 # ---------------------------------------------------------------- what to try decoding
 
 _TOKEN = re.compile(rb"[A-Za-z0-9+/_\-]{12,}={0,2}")
@@ -302,11 +342,12 @@ BRUTE_MAX_LENGTH = 20_000   # brute decoders skip pieces longer than this
 XOR_TRIES = 60         # how many unreadable results one search will try as XORed data, nearest first
 
 
-def search(piece, pattern, max_chain=DEFAULT_CHAIN, starts=()):
+def search(piece, pattern, max_chain=DEFAULT_CHAIN, starts=(), readable=None):
     """Search chains of decoders for a flag. Returns [(flag, [steps])], shortest chain first.
 
-    `starts` is the known beginning of a flag (see known_starts); with it, unreadable results
-    are also tried as XORed data.
+    `starts` is the known beginning of a flag (see known_starts); with it, results of hex or
+    base64 are also tried as XORed data. Pass a list as `readable` and every decoded result
+    that reads like language (and holds no flag) is added to it as (score, bytes, [steps]).
 
     Picture a tree: the piece is the root, and every decoder that accepts a result grows a branch
     from it. The search goes level by level (every 1-step decoding, then every 2-step chain...),
@@ -338,13 +379,19 @@ def search(piece, pattern, max_chain=DEFAULT_CHAIN, starts=()):
                 seen.add(decoded)
                 results_made += 1
                 path = steps + [label]
+                holds_flag = False
                 for match in pattern.finditer(decoded):
+                    holds_flag = True
                     flag = match.group().decode("ascii")
                     if flag not in flags_found:
                         flags_found.add(flag)
                         hits.append((flag, path))
                 if readable_share(decoded) >= GARBAGE_BELOW:
                     queue.append((decoded, path, item.family == "rotation"))
+                    if readable is not None and not holds_flag:
+                        score = english_score(decoded)
+                        if score >= READABLE_ENOUGH:
+                            readable.append((score, decoded, path))
                 if item.family == "strict" and xor_budget > 0:
                     # Bytes out of hex or base64 may be XORed data. They aren't always unreadable:
                     # text XORed with a key of letters often comes out as digits and punctuation.
