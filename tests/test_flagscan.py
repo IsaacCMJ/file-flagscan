@@ -1,0 +1,156 @@
+"""Tests for everything built in Steps 1 to 4. Each class covers one step."""
+import io
+import tempfile
+import unittest
+from pathlib import Path
+
+import make_samples
+from tests.helpers import blocks, run, sample
+from toolkit.config import ConfigError, load_config
+from toolkit.filetype import file_type_findings
+from toolkit.model import Finding, Kind, Target
+from toolkit.report import TerminalReporter
+
+PREFIX = make_samples.PREFIX
+
+
+class CommandLine(unittest.TestCase):
+    """Step 1: wrong input gives an error plus the right way to type it, and nothing is scanned."""
+
+    def assert_rejected(self, args, message):
+        code, out, err = run(*args)
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "", "nothing may be scanned when the input is wrong")
+        self.assertIn(message, err)
+        self.assertIn("usage:", err)
+
+    def test_nothing_typed(self):
+        self.assert_rejected([], "nothing was given")
+
+    def test_prefix_left_out(self):
+        self.assert_rejected([sample("plain_flag.txt")], "the flag prefix is missing")
+
+    def test_braces_typed(self):
+        self.assert_rejected(["sample{...}", sample("plain_flag.txt")], "without the braces: sample")
+
+    def test_no_files(self):
+        self.assert_rejected([PREFIX], "no files were given")
+
+    def test_missing_file_stops_everything(self):
+        self.assert_rejected([PREFIX, sample("plain_flag.txt"), sample("no_such_file.png")], "no such file")
+
+    def test_folder_instead_of_file(self):
+        self.assert_rejected([PREFIX, Path(sample("x")).parent], "folders, not files")
+
+    def test_help(self):
+        code, out, _ = run("--help")
+        self.assertEqual(code, 0)
+        self.assertIn("usage:", out)
+
+
+class Report(unittest.TestCase):
+    """Step 2: one block per file, symbols, next actions as a numbered list, a summary line."""
+
+    def test_one_block_per_file(self):
+        _, out, _ = run(PREFIX, sample("plain_flag.txt"), sample("noise.dat"), "--demo")
+        self.assertEqual(list(blocks(out)), ["plain_flag.txt", "noise.dat"])
+
+    def test_demo_shows_every_kind(self):
+        _, out, _ = run(PREFIX, sample("plain_flag.txt"), "--demo")
+        block = blocks(out)["plain_flag.txt"]
+        for symbol in ("[+]", "[!]", "[*]", "[~]", "[>]"):
+            self.assertIn(symbol, block)
+        self.assertIn("found in: text chunk 'Comment', via base64", block)
+
+    def test_next_actions_are_a_numbered_list_at_the_end(self):
+        _, out, _ = run(PREFIX, sample("plain_flag.txt"), "--demo")
+        lines = blocks(out)["plain_flag.txt"].splitlines()
+        heading = lines.index("  [>] Suggested next actions:")
+        self.assertTrue(lines[heading + 1].strip().startswith("1. "))
+        self.assertTrue(lines[heading + 2].strip().startswith("2. "))
+        self.assertEqual(len(lines), heading + 3, "the to-do list must be the last thing in the block")
+
+    def test_summary_counts_files_and_flags(self):
+        _, out, _ = run(PREFIX, sample("two_flags.txt"), sample("noise.dat"))
+        self.assertEqual(out.strip().splitlines()[-1], "2 files scanned, 2 flags")
+        _, out, _ = run(PREFIX, sample("noise.dat"))
+        self.assertEqual(out.strip().splitlines()[-1], "1 file scanned, no flags")
+
+    def test_colour_only_on_a_screen(self):
+        class Screen(io.StringIO):
+            def isatty(self):
+                return True
+
+        findings = [Finding(Kind.FLAG, "sample{x}"), Finding(Kind.WARNING, "odd"), Finding(Kind.NOTE, "fact")]
+        for stream, expect_colour in ((Screen(), True), (io.StringIO(), False)):
+            TerminalReporter(stream).file(Target("f", b""), findings)
+            self.assertEqual("\033[" in stream.getvalue(), expect_colour)
+        coloured = [line for line in stream.getvalue().splitlines() if "\033[" in line]
+        self.assertEqual(coloured, [])
+
+    def test_empty_block_says_nothing_found(self):
+        stream = io.StringIO()
+        TerminalReporter(stream).file(Target("f", b""), [])
+        self.assertIn("nothing found", stream.getvalue())
+
+
+class FileType(unittest.TestCase):
+    """Step 3: the real type comes from the first bytes; next actions come from the config."""
+
+    def test_every_sample_reports_its_real_type(self):
+        _, out, _ = run(PREFIX, *(sample(s.name) for s in make_samples.SAMPLES))
+        report = blocks(out)
+        for s in make_samples.SAMPLES:
+            with self.subTest(sample=s.name, why=s.about):
+                self.assertIn(f"[*] {s.type}\n", report[s.name] + "\n")
+
+    def test_each_type_gets_its_own_actions(self):
+        _, out, _ = run(PREFIX, sample("picture.png"), sample("photo.jpg"))
+        report = blocks(out)
+        self.assertIn("pngcheck -v", report["picture.png"])
+        self.assertIn("steghide", report["photo.jpg"])
+        self.assertNotIn("steghide", report["picture.png"])
+
+    def test_action_carries_the_file_name(self):
+        _, out, _ = run(PREFIX, sample("picture.png"))
+        self.assertIn(f"zsteg -a {sample('picture.png')}", out)
+
+    def test_actions_come_from_the_config_not_the_code(self):
+        findings = file_type_findings(Target("a.png", b"\x89PNG\r\n\x1a\n"), {"png": ["my own advice for {file}"]})
+        self.assertEqual([f.message for f in findings if f.kind is Kind.NEXT], ["my own advice for a.png"])
+
+    def test_broken_or_missing_config_is_an_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            broken = Path(folder) / "flagscan.toml"
+            broken.write_text("png = [oops")
+            with self.assertRaises(ConfigError):
+                load_config(broken)
+            with self.assertRaises(ConfigError):
+                load_config(Path(folder) / "not_there.toml")
+
+
+class FlagSearch(unittest.TestCase):
+    """Step 4: flags with the given prefix are found in the raw bytes, and nothing else is."""
+
+    def flags_in(self, block):
+        return [line.strip()[4:] for line in block.splitlines() if line.strip().startswith("[+] ")]
+
+    def test_every_sample_gives_exactly_its_flags(self):
+        _, out, _ = run(PREFIX, *(sample(s.name) for s in make_samples.SAMPLES))
+        report = blocks(out)
+        for s in make_samples.SAMPLES:
+            with self.subTest(sample=s.name, why=s.about):
+                self.assertEqual(self.flags_in(report[s.name]), s.flags)
+
+    def test_another_prefix_finds_nothing(self):
+        _, out, _ = run("academy", *(sample(s.name) for s in make_samples.SAMPLES))
+        self.assertNotIn("[+]", out)
+        self.assertTrue(out.strip().endswith("no flags"))
+
+    def test_flag_shows_where_it_was_found(self):
+        _, out, _ = run(PREFIX, sample("plain_flag.txt"))
+        self.assertIn("found in: offset 0xc, via plain sight", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
