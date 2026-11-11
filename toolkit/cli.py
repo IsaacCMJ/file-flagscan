@@ -7,6 +7,7 @@ import sys
 from .config import ConfigError, load_config
 from .demo import demo_findings
 from .filetype import file_type_findings
+from .flagsearch import flag_findings
 from .model import Finding, Kind, Target
 from .report import TerminalReporter
 
@@ -86,7 +87,7 @@ def main(argv=None):
         if args.demo:
             findings = demo_findings(target, args.prefix)
         else:
-            findings = file_type_findings(target, next_actions)
+            findings = file_type_findings(target, next_actions) + flag_findings(target, args.prefix)
         reporter.file(target, findings)
     reporter.summary()
     return 0
