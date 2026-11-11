@@ -1,0 +1,342 @@
+# CTF Toolkit: build plan
+
+> **Status:** Phase 1, Step 1 (in progress) · **Version:** none yet · **Last updated:** 2026-11-10
+>
+> This is a draft until Isaac says it's theirs. Anything here can be changed.
+
+## 1. What we're building
+
+A command-line helper for CTFs. You give it the CTF's flag prefix, then one or more files:
+
+```
+python flagscan.py hkcert26 chall.png notes.txt
+```
+
+It scans each file on its own and gives each one its own report: what the file really is, any flag
+it finds and how it found it, and what could be done next. The point is to save time on the basic
+stuff, so your time goes to the real puzzle. It also carries a few converters (the original idea
+was images to PDF).
+
+It is a first pass, not a solver. Anything that needs a secret key, a password or reverse
+engineering is out of scope. For those, the tool's job is to rule out the easy tricks quickly.
+
+**Long-term goal, not built yet:** link the files together. What one file reveals (a password, a
+key, a hint) gets tried on the others, and the tool draws its own conclusions.
+
+## 2. How we work
+
+**Roles.** Isaac designs: what each step does, the names, how the output looks, the order.
+Claude explains, builds exactly what was decided, tests it, and keeps this file up to date.
+
+**The loop for every step:**
+
+1. **Pick.** Isaac names the step, or says "next".
+2. **Brief.** Claude explains the idea in plain words, points to how the old build did it, and lists
+   the decisions that are Isaac's, each with a recommended default. Then Claude stops.
+3. **Decide.** Isaac answers, or replaces the design with their own. No code is written before this.
+4. **Build.** Claude builds only that step. From the Samples-and-tests step onward, every step
+   comes with a sample file and a test.
+5. **Prove.** Claude runs the whole test suite and shows the real output. Isaac runs the step's
+   "done when" command, and can say in a sentence what the step does. If not, Claude explains again
+   before we move on.
+6. **Record.** Claude ticks the step and logs the decisions on the step's own branch
+   (`step-<number>-<name>`), pushes it, and prepares a pull request. Isaac opens and merges it on
+   GitHub. Merging is the sign-off.
+
+**Rules:**
+
+- One step at a time. Nothing is built ahead. Good ideas go to the Backlog (section 7).
+- A step is done only when every test passes, including the old ones.
+- The plan changes before the code does (see below).
+- If Claude thinks a decision will cause trouble, it says so once, with the reason. Then it follows Isaac's call.
+- A step should fit in one sitting. If it won't, split it.
+- Isaac plays the CTFs. Claude doesn't solve challenges unless asked. A trick the tool missed becomes a Backlog line.
+- Claude may edit this file without asking only to tick steps, log decisions already made, and add Backlog lines.
+
+**Changing the plan.** Any step can be reordered, split, merged, dropped or rewritten. Isaac says
+what should change. Claude updates this file first, notes it in the change log (section 9), and then
+work continues. Two things keep changes cheap:
+
+- **Only Phase 1 has a fixed order.** Every later phase depends on Phase 1 alone (exceptions are
+  marked "needs"), so later phases can be done in any order, or skipped.
+- **Detail is filled in late.** Phase 1 is detailed now. Later phases are one line per step and get
+  their detail in the Brief when we reach them. Detailed plans for far-off steps go stale, so we
+  don't write them early.
+
+**End of each phase:** run the tool on a few real challenge files you've already played. Anything
+it missed goes to the Backlog. Then the version number goes up.
+
+## 3. How the tool is put together (proposed)
+
+Each part has one job and a fixed shape. As long as the shapes stay the same, any part can be
+changed or added to without touching the others. That is what makes upgrades safe.
+
+```
+flag prefix + files --> Target --> Engine --> Sequence (from config) --> Checks --> Findings --> Reporter
+                                     ^                                                 |
+                                     +---- new data found inside (files, decoded text) +
+```
+
+| Part | Its one job | What this makes easy later |
+|---|---|---|
+| **Target** | The thing being examined: its bytes, a name, and how we got to it. A file you passed in and a file found inside another file are both Targets | New kinds of input |
+| **Check** | One trick per file in `checks/`. Takes a Target, returns Findings. Doesn't print, doesn't write files, doesn't call other checks | Adding a trick means adding one file |
+| **Finding** | What a check reports: a flag, a note, a warning, a next action, or new data to examine | New output formats; following data inside data |
+| **Sequence** | A list in the config file: which checks run for which kind of file, in what order, per profile (quick / full) | Changing the search order without touching code |
+| **Engine** | The only loop. Takes Targets from a queue, runs their sequence, queues any new data, skips repeats, enforces limits. If a check crashes, it reports that and carries on | A broken new check can't break a scan |
+| **Reporter** | Turns Findings into output, one block per file | Terminal now; JSON or HTML later |
+| **Tool adapter** | The only place that runs outside programs (steghide, zsteg, Sleuth Kit). Knows whether a tool is installed and how to call it. If it's missing, the check reports "skipped" | Windows or WSL becomes one small file, and can change later |
+| **Config** (`flagscan.toml`) | Next actions for each file type, sequences, limits. (The flag prefix comes from the command line) | Changing the advice or the search order is a text edit |
+| **Samples + tests** | Every check has a sample file with a known flag, and a test that says "this sample must give this flag" | Every change is checked against everything built before |
+
+What the config could look like (decided in Steps 3 and 7):
+
+```toml
+[next_actions]
+png = ["Look at the chunks: pngcheck -v", "Check the pixel bits: zsteg -a", "Look for files inside: binwalk"]
+jpg = ["Read the metadata: exiftool", "Try steghide with an empty passphrase"]
+
+[sequence.png]
+quick = ["file_type", "flag_search", "png_chunks"]
+full  = ["file_type", "flag_search", "png_chunks", "png_size", "pixel_bits", "strings", "hidden_files"]
+```
+
+These are proposals. Steps 2 to 7 are where each one gets confirmed or changed.
+
+## 4. Step 0: decisions before any code
+
+| # | Decision | Options | Claude's recommendation | Isaac's choice |
+|---|---|---|---|---|
+| D1 | Where the tool runs | (a) Plain Python on Windows; outside Linux tools are optional and go through the adapter. (b) Everything inside WSL | (a). Nothing to install to start. The WSL question waits until Phase 6, where it only affects the adapter | Open. Not needed until Phase 6; (a) is in use until then |
+| D2 | Project and command name | `ctf-toolkit` and `python ctf.py`, or your own | Your call | Command: `flagscan.py` (2026-11-10). The folder stays `ctf-toolkit`. The GitHub repository is `ctf-file-flagscan` |
+| D3 | Flag formats | Built into the config, or given each run | | Given on the command line each run, as the first input, prefix only: `hkcert26`, `academy`. No built-in list (2026-11-10) |
+| D4 | Git | Commit after each finished step, or no git | Yes, local only. Each step becomes a point you can go back to | Yes, on GitHub (2026-11-10): repository `ctf-file-flagscan`, one branch and pull request per step, opened on the website |
+| D5 | Order of phases | The default order below, or your own | Text decoding after Phase 1: other phases reuse it | Phase 1 first (2026-11-10). The order after that is open |
+| D6 | Installs | Core needs only Python. Pillow only for image pixels, and optional | Keep the core install-free | Open. Phase 1 needs no installs |
+
+Machine notes (checked 2026-11-10): Python 3.13.14 and git 2.56 are installed. Pillow is not.
+WSL is present with no Linux distribution. steghide, Sleuth Kit and zsteg are not installed.
+The terminal is Windows PowerShell 5.1 (PowerShell 7 is not installed). GitHub's `gh` tool is not installed;
+`git push` signs in through Git Credential Manager, which opens a browser window.
+
+Repository: https://github.com/IsaacCMJ/ctf-file-flagscan (private). Commits use Isaac's GitHub name and
+GitHub's noreply address, set for this project only.
+
+## 5. Steps
+
+☐ not started · ◐ in progress · ☑ done
+
+### Phase 1: Foundation (fixed order) → v0.1
+
+#### ◐ Step 1: Skeleton and command line
+- **Goal:** `python flagscan.py <flag prefix> <file> [more files]` runs, shows the prefix it understood, and lists each file with its size.
+- **Decided (2026-11-10):** the command is `flagscan.py`. The flag format is typed as the prefix only (`hkcert26`). Wrong input gives an error plus the right way to type it, and nothing is scanned. Git: on GitHub, a branch and pull request per step.
+- **Claude builds:** the folder layout, the entry script, argument handling, a README stub, `git init`.
+- **Done when:** `python flagscan.py hkcert26 PLAN.md PROMPT.md` shows the prefix and both files with their sizes. Each kind of wrong input (nothing typed, the prefix left out, braces typed, a file that doesn't exist) gives an error that says what to type.
+- **Idea to learn:** how a command-line program receives its arguments, and why PowerShell rejects `{...}` before the program even starts.
+
+Proposed layout (yours to change in this step):
+
+```
+ctf-toolkit/
+  PLAN.md  PROMPT.md  README.md
+  flagscan.py     the command
+  flagscan.toml   next actions, sequences, limits (arrives in Step 3)
+  toolkit/        command line, Target and Finding, reporter, engine, tool adapter
+    checks/       one file per check (arrives in Step 6)
+  samples/        generated challenge files with known flags (arrives in Step 5)
+  tests/          (arrives in Step 5)
+```
+
+#### ☐ Step 2: Target, Finding and the per-file report
+- **Goal:** fix the two shapes everything else passes around, and print one report block per file.
+- **You decide:** what a Finding records (for example: kind, message, where, how it was reached); the kinds (flag / note / warning / next action / new data); how a file's report block looks on screen.
+- **Claude builds:** the two small data classes and a terminal reporter.
+- **Done when:** scanning two files prints two separate blocks, each showing hand-made test findings the way you designed them.
+- **Idea to learn:** keeping "finding things" separate from "showing things".
+
+#### ☐ Step 3: File type and next actions
+- **Goal:** for each file, say what it really is (from its first bytes, not its extension) and list what could be done next.
+- **You decide:** which file types to recognise first; the wording of the next actions for each type; whether the next actions live in the config so you can edit them (recommended).
+- **Claude builds:** the type detector; `flagscan.toml` with a next-actions table; both shown in the file's report.
+- **Done when:** a PNG, a JPEG, a zip and a text file each report their real type and their own next actions. A PNG renamed to `.txt` is still reported as a PNG. Editing a next action in the config changes the output with no code change.
+- **Idea to learn:** magic bytes, and why the first bytes identify a file when the extension doesn't.
+
+#### ☐ Step 4: Flag search
+- **Goal:** search each file's raw bytes for flags that start with the prefix given on the command line.
+- **You decide:** which characters may appear inside the braces; whether upper and lower case must match; how a found flag is shown.
+- **Claude builds:** the matcher built from the command-line prefix; the search; flags in the report.
+- **Done when:** a file containing `hkcert26{test_flag}` reports it when run with `hkcert26`, and reports nothing when run with `academy`.
+- **Idea to learn:** regular expressions; why the search runs on bytes; the trade-off between missing flags and reporting fake ones.
+
+#### ☐ Step 5: Samples and tests
+- **Goal:** one command that proves everything still works.
+- **You decide:** the test tool (a plain script or Python's built-in `unittest` need no install; `pytest` is nicer but is an install); where samples live and how they're named; whether samples are made by a script (recommended) or stored as files.
+- **Claude builds:** `make_samples.py` (creates challenge files with known flags), the list of expected results, the test runner, and tests for everything built in Steps 1 to 4.
+- **Done when:** the test command reports all passed. Breaking the flag search on purpose makes it fail.
+- **Idea to learn:** regression tests, and why "it worked when I tried it" stops being enough once there are 20 checks.
+
+#### ☐ Step 6: Check registry
+- **Goal:** the plug-in system. Dropping a file into `checks/` adds a check. Nothing else is edited. File type and flag search become the first two checks.
+- **You decide:** what a check declares about itself (name, which kinds of file, fast or slow, what it needs installed); how you list the checks (for example a `--list` option).
+- **Claude builds:** the registry; moves the file type and flag search code into check files; the listing.
+- **Done when:** the listing shows both checks. A throwaway third check file appears in it without editing any other file. Tests still pass.
+- **Idea to learn:** why "add a file" scales and "edit the main loop" doesn't.
+
+#### ☐ Step 7: Sequences and the engine
+- **Goal:** the pre-programmed search sequence. The config says which checks run for which kind of file and in what order. The engine runs them and follows any new data they find.
+- **You decide:** profile names (quick / full?); limits (how deep to follow data inside data, how many items); what you see when a check crashes or is skipped; whether a next action disappears once the tool can do it itself.
+- **Claude builds:** the sequence section of the config; the engine (queue, repeat-skipping, limits, crash handling).
+- **Done when:** swapping two checks in the config swaps their run order with no code change. A test check that returns "new data" gets that data scanned too. A test check that crashes shows a warning and the scan still finishes. Tests still pass.
+- **Idea to learn:** queue-based search, and why skipping repeats and setting limits prevents endless loops.
+
+After Step 7 the tool is small but complete: for each file it gives the real type, the next actions,
+and any flag in plain sight. Every later step is "add a check and its sample".
+
+### Phase 2: Text decoding → v0.2
+
+The command takes files only for now. How pasted text gets in is decided at the start of this phase.
+
+| | Step | Goal | Your main decisions | Done when |
+|---|---|---|---|---|
+| ☐ | 8. Single decoders | Decode one layer: base64, hex, binary, decimal... | Which encodings; how strict each one is | Each one-layer sample gives its flag |
+| ☐ | 9. Decoder chains | Handle stacked layers (base64 of hex of...) | Longest chain; what counts as garbage; chains through the engine's queue, or a search inside one check | A 3-layer sample is solved and the output shows the path |
+| ☐ | 10. Brute decoders | Caesar/ROT13, ROT47, Atbash, reverse | Which ones; the rule that stops them multiplying | A ROT13 + base64 sample is solved. Random text gives no flag |
+| ☐ | 11. XOR | Single-byte keys; short repeating keys from the known flag start | How much proof before a key is trusted | XOR samples are solved. Noise samples give no fake flags |
+| ☐ | 12. Readable results | With no flag, show the most English-looking results | How to score; how many to show | Morse and ROT13-sentence samples show the right text first |
+
+### Phase 3: File basics → v0.3
+
+| | Step | Goal | Your main decisions | Done when |
+|---|---|---|---|---|
+| ☐ | 13. File type, deeper | Call out wrong extensions; recognise and repair broken headers; more types | Repair broken headers or only report | A PNG named `.txt` gets a wrong-extension warning. A PNG with a damaged header is still recognised |
+| ☐ | 14. Strings | Pull out readable text (plain and UTF-16); send encoded-looking pieces to the decoders (better after Phase 2) | Shortest string kept; what "encoded-looking" means | A base64 flag inside a binary file is found |
+| ☐ | 15. Hidden files | Files inside files, and data after a file's end | Which signatures to trust; keep in memory or save to disk | A zip stuck on the end of a PNG gives its flag |
+| ☐ | 16. Archives | Open zip, gzip and tar in memory and scan what's inside | Depth and size limits; what to say about password-protected files | A zip in a tar in a gzip gives its flag |
+
+### Phase 4: PNG → v0.4
+
+| | Step | Goal | Your main decisions | Done when |
+|---|---|---|---|---|
+| ☐ | 17. Chunks | List chunks, read text chunks, verify checksums, spot data after the end | What to print and what to keep quiet | A text-chunk sample gives its flag. An edited chunk is reported |
+| ☐ | 18. Edited size | Recover the real width and height from the checksum; write a repaired copy | Where repaired files go | A cropped-height sample reports its real size |
+| ☐ | 19. Pixel bits as bytes | Read the lowest bit of each colour value (needs Pillow) | Which channels and orders | The LSB sample gives its flag. Without Pillow the check says "skipped" |
+| ☐ | 20. Bit planes as pictures | Save each bit plane as an image you can look at (needs Pillow) | Which planes; output folder | Text drawn into one plane is readable in the exported image |
+| ☐ | 21. Wider pixel scan | More bits and orders, zsteg-style | Build it, or wrap zsteg (wrapping needs Step 24) | A sample hidden in bit 2, BGR order is found |
+
+### Phase 5: JPEG and metadata → v0.5
+
+| | Step | Goal | Your main decisions | Done when |
+|---|---|---|---|---|
+| ☐ | 22. JPEG structure | Comments; data after the end marker | What to print | Comment and after-end samples give their flags |
+| ☐ | 23. Metadata | EXIF fields; a notice when GPS data is present | Pillow, or exiftool (needs Step 24) | The EXIF sample gives its flag |
+
+### Phase 6: Outside tools → v0.6
+
+| | Step | Goal | Your main decisions | Done when |
+|---|---|---|---|---|
+| ☐ | 24. Tool adapter | One place that finds and runs outside programs; a way to list what's installed | D1 again: native Windows builds, or WSL | The listing shows each tool as found or missing. A missing tool never crashes a scan |
+| ☐ | 25. steghide | Try an empty passphrase, then candidates found earlier in the same scan (needs Step 24) | Where candidates come from; a passphrase option | The steghide sample gives its flag. Without steghide: "skipped" |
+| ☐ | 26. PNG tools | Wrap the ones you want: zsteg, pngcheck, exiftool, binwalk (needs Step 24) | Which tools; when both a built check and a wrapped tool exist, which runs | Each wrapped tool's results show up as findings |
+| ☐ | 27. Disk images | Sleuth Kit: partitions, file list, export files (deleted too), scan each (needs Step 24) | Count and size limits; which filesystems to test | A disk image with a deleted file gives its flag |
+
+Samples that need an outside tool to create (a steghide JPEG, a disk image) are made once and stored.
+
+### Phase 7: Converters → v0.7
+
+| | Step | Goal | Your main decisions | Done when |
+|---|---|---|---|---|
+| ☐ | 28. Images to PDF | The original idea, plus changing image format (needs Pillow) | How converters are called, since the main command is flag prefix + files; page order rule; what happens to transparency | 3 images become one PDF with page2 before page10 |
+| ☐ | 29. Dumps to files | Hex dump or base64 text to a real file; show text in every encoding | Which dump formats to accept | A pasted hex dump rebuilds the original file byte for byte |
+
+### Phase 8: Output and comfort → v1.0
+
+| | Step | Goal | Your main decisions | Done when |
+|---|---|---|---|---|
+| ☐ | 30. Save and export | An option that saves extracted files; a JSON report | Folder layout; what the report holds | The option produces the files. The JSON lists every finding |
+| ☐ | 31. Ease of use | No-argument mode (paste or drag a file in); install as a `flagscan` command | What the no-argument mode asks | `flagscan hkcert26 file.png` works from any folder |
+
+## 6. Upgrade recipes
+
+**Add a new trick (a check):**
+1. Say the trick in one sentence.
+2. Add a sample that hides a flag with it. The test fails. That's the starting point.
+3. Write the check as one new file in `checks/`.
+4. Add its name to the sequence in the config.
+5. Run all tests. Tick and log.
+
+**Wrap a new outside tool:** the recipe above, plus one adapter entry (how to detect the tool, how
+to call it). The check must report "skipped" when the tool is missing, and its test is marked
+"needs <tool>" so the suite still passes on a machine without it.
+
+**Change the search order, or add a profile:** edit the config only. Run the tests.
+
+**Change the advice for a file type:** edit the next actions in the config only.
+
+**Change a design decision:** write the new decision and the reason in the decision log. List the
+steps it affects. Do the change as its own step. All tests pass before anything else continues.
+
+**Change one of the shapes in section 3:** allowed, but it is its own step. Every existing check is
+moved to the new shape in that same step, and all tests pass at the end.
+
+**After playing a real CTF:** one Backlog line per trick the tool missed ("missed: ..."). Later each
+one becomes a sample and a check.
+
+**Something broke after an update (Python, a library, a tool):** run the tests. The failing sample
+names the check. Fix it, or pin the older version.
+
+## 7. Backlog
+
+Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becomes a step.
+
+- **Link files together (the long-term goal):** what one file reveals gets tried on the others, and the tool draws its own conclusions
+- Remember the last flag prefix, so it needn't be typed on every run
+- Wildcards like `*.png`: PowerShell and cmd don't expand them for programs, so the tool would have to
+- More than one flag prefix in one run
+- Text input: paste text instead of giving a file (decided at the start of Phase 2)
+- PDF: compressed streams; page text that was split into pieces
+- SQLite files: list tables, search rows
+- Audio: save a spectrogram picture
+- aCropalypse: rebuild the lost part of a cropped screenshot
+- Vigenère when the flag's start is known
+- Passphrase-based PNG tools (OpenStego, Stegosuite)
+- HTML report
+
+## 8. Decision log
+
+| Date | Decision | Why | Step |
+|---|---|---|---|
+| 2026-11-10 | The input is the flag format first, then one or more files | Isaac's design | 1 |
+| 2026-11-10 | Each file is scanned on its own and gets its own report | Isaac's design | 1, 2 |
+| 2026-11-10 | The first things the tool reports are the real file type and what could be done next | Isaac wants scanning and guidance first, before deeper checks | 3 |
+| 2026-11-10 | Linking files together is the long-term goal and is not built yet | Isaac: "let's not go that far yet" | Backlog |
+| 2026-11-10 | The flag format is typed as the prefix only (`hkcert26`, not `hkcert26{...}`). Braces get an error that shows the prefix to type | Isaac's choice. PowerShell also rejects an unquoted `{...}` before the tool starts | 1 |
+| 2026-11-10 | The command is `flagscan.py` | Isaac's choice (D2) | 1 |
+| 2026-11-10 | Git: a local commit after each finished step (replaced the same day by the pull-request rows below) | Isaac's choice (D4) | 1 |
+| 2026-11-10 | Wrong input: report an error and show the right way to type it. The run stops and nothing is scanned | Isaac: "report an error and tell the user to type it in the format that should be". Claude read this as covering a missing file too | 1 |
+| 2026-11-10 | The project goes on GitHub in Isaac's existing "unifile detection" repository, which Isaac renames to `ctf-file-flagscan` | Isaac's choice | 1 |
+| 2026-11-10 | Every step arrives as its own branch and pull request. Merging it is Isaac's sign-off on the step | Isaac's choice | all |
+| 2026-11-10 | GitHub work goes through the website and plain `git push`. GitHub's `gh` tool is not installed | Isaac's choice | all |
+
+## 9. Plan change log
+
+| Date | Change |
+|---|---|
+| 2026-11-10 | First draft, written by Claude at Isaac's request |
+| 2026-11-10 | Isaac's design input. The command is now flag format + files, with one report per file. File type and next actions moved into Phase 1 as the new Step 3, so Phase 1 has 7 steps and every later step moved up one number. The old "real file type" step became "File type, deeper" (Step 13). Linking files together went to the Backlog as the long-term goal |
+| 2026-11-10 | The Record beat changed: each step now ends with a pull request on GitHub that Isaac merges, in place of a local commit |
+
+## 10. Where the old build did each thing
+
+The old build is at `C:\Claude\ctf-toolkit-reference\`. It's for looking things up, not for copying in.
+
+| Phase | Look in |
+|---|---|
+| 1 | `ctf.py` (command line), `ctfkit/flags.py` (flag matcher), `ctfkit/filetypes.py` (file types), `ctfkit/output.py` |
+| 2 | `ctfkit/decoders.py`, `ctfkit/solver.py` |
+| 3 | `repair_header` in `ctfkit/filetypes.py`; `scan_strings`, `scan_embedded`, `scan_zip` in `ctfkit/filescan.py` |
+| 4 | `scan_png`, `png_ihdr`, `scan_lsb` in `ctfkit/filescan.py` |
+| 5 | `scan_jpg`, `show_exif` in `ctfkit/filescan.py` |
+| 6 | Nothing. The old build never called outside tools |
+| 7 | `ctfkit/convert.py` |
+| 8 | `Scanner.save` in `ctfkit/filescan.py`; interactive mode in `ctf.py` |
