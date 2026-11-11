@@ -4,10 +4,12 @@ It takes Targets from a queue. For each one it looks up the sequence of checks f
 type in the config, runs them in that order, and puts any new data they find back on the queue.
 Three things stop it running forever: data already seen is skipped, data nested too deep is not
 followed, and there is a cap on how many things one scan may examine.
+Last, the advisor decides which next actions to show for each target.
 """
 import hashlib
 from collections import deque
 
+from .advisor import advise
 from .filetype import identify
 from .model import Finding, Kind
 
@@ -76,4 +78,4 @@ def scan(first, context, checks, profile="quick"):
             else:
                 seen.add(fingerprint)
                 queue.append(child)
-        yield target, findings
+        yield target, advise(target, findings, context)
