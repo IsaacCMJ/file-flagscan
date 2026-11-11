@@ -1,0 +1,67 @@
+"""The command line: turns what was typed into a flag prefix and a list of files."""
+import argparse
+import os
+import re
+import sys
+
+USAGE = """\
+usage:   python flagscan.py <flag prefix> <file> [more files]
+example: python flagscan.py hkcert26 chall.png notes.txt
+
+The flag prefix is the part of a flag before the braces: for hkcert26{...} type hkcert26."""
+
+# Letters, digits, _ and -. No braces: PowerShell reads {...} as its own syntax and stops
+# with an error before Python even starts, so the prefix alone is what gets typed.
+PREFIX = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+
+
+class InputError(Exception):
+    """What was typed can't be used. The message says what is wrong."""
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):  # argparse's own complaints, such as an unknown option
+        raise InputError(message)
+
+
+def check_input(prefix, files):
+    """Raise InputError unless there is a usable flag prefix and every file exists."""
+    if prefix is None:
+        raise InputError("nothing was given")
+    if "{" in prefix or "}" in prefix:
+        bare = prefix.split("{")[0]
+        hint = f": {bare}" if PREFIX.fullmatch(bare) else ""
+        raise InputError(f"type the flag prefix without the braces{hint}")
+    if os.path.isfile(prefix):
+        raise InputError(f"the flag prefix is missing ({prefix} is a file, and the prefix comes first)")
+    if not PREFIX.fullmatch(prefix):
+        raise InputError(f"{prefix} can't be a flag prefix (use letters, digits, _ and - only)")
+    if not files:
+        raise InputError("no files were given")
+    folders = [path for path in files if os.path.isdir(path)]
+    if folders:
+        raise InputError("these are folders, not files: " + ", ".join(folders))
+    missing = [path for path in files if not os.path.isfile(path)]
+    if missing:
+        raise InputError("no such file: " + ", ".join(missing))
+
+
+def main(argv=None):
+    parser = _Parser(prog="flagscan.py", add_help=False)
+    parser.add_argument("-h", "--help", action="store_true")
+    parser.add_argument("prefix", nargs="?")
+    parser.add_argument("files", nargs="*")
+    try:
+        args = parser.parse_args(argv)
+        if args.help:
+            print(USAGE)
+            return 0
+        check_input(args.prefix, args.files)
+    except InputError as problem:
+        print(f"error: {problem}\n\n{USAGE}", file=sys.stderr)
+        return 2
+
+    print(f"flag prefix: {args.prefix}  (flags look like {args.prefix}{{...}})")
+    for path in args.files:
+        print(f"{path}: {os.path.getsize(path):,} bytes")
+    return 0
