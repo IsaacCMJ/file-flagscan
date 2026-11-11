@@ -11,6 +11,7 @@ import base64
 import binascii
 import re
 import urllib.parse
+from collections import deque
 from dataclasses import dataclass
 from typing import Callable
 
@@ -189,15 +190,46 @@ def pieces(data):
 
 # ---------------------------------------------------------------- the search
 
-def search(piece, pattern):
-    """Try every decoder once on the piece. Returns [(flag, [steps])] for each flag that appears."""
-    hits = []
-    for item in DECODERS:
-        try:
-            results = list(item.decode(piece))
-        except Exception:   # a decoder choking on odd input is a "no", not a crash
+DEFAULT_CHAIN = 6      # the longest chain of decodings to try
+MAX_RESULTS = 5000     # stop one search after this many decoded results
+GARBAGE_BELOW = 0.9    # a result less readable than this is a dead end and isn't decoded further
+
+
+def search(piece, pattern, max_chain=DEFAULT_CHAIN):
+    """Search chains of decoders for a flag. Returns [(flag, [steps])], shortest chain first.
+
+    Picture a tree: the piece is the root, and every decoder that accepts a result grows a branch
+    from it. The search goes level by level (every 1-step decoding, then every 2-step chain...),
+    so the shortest explanation for a flag is the one found. Three things keep the tree small:
+    strict decoders refuse most inputs, a result already seen is never explored again, and a
+    result that is mostly unreadable bytes is treated as a dead end.
+    """
+    hits, flags_found = [], set()
+    seen = {piece}
+    queue = deque([(piece, [])])
+    results_made = 0
+    while queue:
+        data, steps = queue.popleft()
+        if len(steps) >= max_chain:
             continue
-        for label, decoded in results:
-            for match in pattern.finditer(decoded):
-                hits.append((match.group().decode("ascii"), [label]))
+        for item in DECODERS:
+            try:
+                results = list(item.decode(data))
+            except Exception:   # a decoder choking on odd input is a "no", not a crash
+                continue
+            for label, decoded in results:
+                if not decoded or decoded in seen:
+                    continue
+                seen.add(decoded)
+                results_made += 1
+                path = steps + [label]
+                for match in pattern.finditer(decoded):
+                    flag = match.group().decode("ascii")
+                    if flag not in flags_found:
+                        flags_found.add(flag)
+                        hits.append((flag, path))
+                if readable_share(decoded) >= GARBAGE_BELOW:
+                    queue.append((decoded, path))
+                if results_made >= MAX_RESULTS:
+                    return hits
     return hits

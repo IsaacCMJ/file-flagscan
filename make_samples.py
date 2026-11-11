@@ -98,6 +98,27 @@ SAMPLES += [
 ]
 
 
+def layers(data, count):
+    """base64 applied `count` times."""
+    for _ in range(count):
+        data = base64.b64encode(data)
+    return data
+
+
+# Step 10: stacked layers
+SAMPLES += [
+    text_sample("two_layers.txt", "sample{hex_inside_base64}", base64.b64encode(b"sample{hex_inside_base64}".hex().encode()),
+                "base64 of hex", "base64 -> hex"),
+    text_sample("three_layers.txt", "sample{three_deep}",
+                base64.b32encode(base64.b64encode(b"sample{three_deep}".hex().encode())),
+                "base32 of base64 of hex", "base32 -> base64 -> hex"),
+    text_sample("six_layers.txt", "sample{six_times}", layers(b"sample{six_times}", 6),
+                "base64 six times over, exactly the chain limit", " -> ".join(["base64"] * 6)),
+    Sample("eight_layers.txt", layers(b"sample{eight_times}", 8) + b"\n", "text", [],
+           "base64 eight times: past the default chain limit of 6, so not found until 'chain' is raised"),
+]
+
+
 def build(folder=SAMPLES_DIR):
     """Write every sample into the folder and return the folder."""
     folder = Path(folder)

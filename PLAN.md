@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Phase 2 in progress: Step 9 done, Step 10 is next · **Version:** v0.1 · **Last updated:** 2026-11-11
+> **Status:** Phase 2 in progress: Step 10 done, Step 11 is next · **Version:** v0.1 · **Last updated:** 2026-11-11
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -216,13 +216,16 @@ The command takes files only for now. How pasted text gets in is decided at the 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
 | ☑ | 9. Single decoders | Decode one layer: base64, hex, binary, decimal... | Which encodings; how strict each one is | Each one-layer sample gives its flag |
-| ☐ | 10. Decoder chains | Handle stacked layers (base64 of hex of...) | Longest chain; what counts as garbage; chains through the engine's queue, or a search inside one check | A 3-layer sample is solved and the output shows the path |
+| ☑ | 10. Decoder chains | Handle stacked layers (base64 of hex of...) | Longest chain; what counts as garbage; chains through the engine's queue, or a search inside one check | A 3-layer sample is solved and the output shows the path |
 | ☐ | 11. Brute decoders | Caesar/ROT13, ROT47, Atbash, reverse | Which ones; the rule that stops them multiplying | A ROT13 + base64 sample is solved. Random text gives no flag |
 | ☐ | 12. XOR | Single-byte keys; short repeating keys from the known flag start | How much proof before a key is trusted | XOR samples are solved. Noise samples give no fake flags |
 | ☐ | 13. Readable results | With no flag, show the most English-looking results | How to score; how many to show | Morse and ROT13-sentence samples show the right text first |
 
 - **Step 9 decided (2026-11-11, Claude's recommended choices while Isaac was away; change any of them):** pasted text gets in through a new option, `--text '...'`, which works with or without files. Encodings: base64 (normal and URL-safe, missing `=` padding accepted), base32, hex (also `0x41`, `41 42`, `41:42`), binary in groups of eight, decimal and octal character codes, URL percent-encoding, and morse. Every decoder is strict: it refuses input that isn't its kind, and nothing shorter than 8 characters is tried. The tool tries the whole text, each line, and each long unbroken word, because encoded text usually sits inside ordinary writing.
   **Notes:** the decoders live in `toolkit/decoding.py`, one function each with `@decoder("name")` on it. The check is `decode` and runs on text only; the engine now skips a check for file types it doesn't declare, so one sequence list serves every file. This step decodes one layer; stacked layers are Step 10.
+
+- **Step 10 decided (2026-11-11, Claude's recommended choices while Isaac was away; change any of them):** chains are a search inside the `decode` check, not something passed through the engine's queue. The longest chain is 6 decodings (`chain` under `[limits]` in `flagscan.toml`). A result that is less than 90% readable characters is garbage: it is still checked for a flag, but nothing is decoded on top of it. One search stops after 5,000 decoded results.
+  **Notes:** the search goes level by level, so the shortest chain that reaches a flag is the one reported, and the report shows it (`via base32 -> base64 -> hex`). The engine's queue stays for files found inside files; using it for every decoding step would print one report block per intermediate result.
 
 ### Phase 3: File basics → v0.3
 
@@ -327,6 +330,8 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 - A placeholder such as `academy{...}` in a README is reported as a flag. Seen on this project's own README; a rule could mark such flags as doubtful
 - A confidence mark (sure / maybe) on flags reached by guessing, such as XOR or Caesar
 - Very large files: a Target holds the whole file in memory, which won't suit a multi-gigabyte disk image
+- Decoding: compressed data inside a chain (base64 of gzip or zlib)
+- Decoding: an encoded word inside a decoded sentence ("the key is aGVsbG8...") is only caught at the first level
 
 ## 8. Decision log
 
@@ -361,6 +366,8 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-11 | Pasted text comes in through `--text` | Claude's choice. It keeps the command shape (prefix first) and needs no temporary file | 9 |
 | 2026-11-11 | First decoders: base64, base32, hex, binary, decimal/octal, URL, morse; all strict; whole text, lines and long words are each tried | Claude's choice. These cover most beginner challenges, and strictness keeps ordinary writing from decoding into nonsense | 9 |
 | 2026-11-11 | A check that declares file types is skipped for other types | Claude's choice. One default sequence can list every check without each file type needing its own list | 9 |
+| 2026-11-11 | Decoder chains are searched inside the decode check; the engine's queue is kept for files inside files | Claude's choice. A chain should show as one line with its path, not as a block per intermediate result | 10 |
+| 2026-11-11 | Chain limit 6; a result under 90% readable is a dead end; 5,000 results per search | Claude's choice. Real challenges rarely stack more than a few layers, and the limits keep a search fast | 10 |
 
 ## 9. Plan change log
 
