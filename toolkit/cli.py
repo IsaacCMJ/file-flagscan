@@ -4,7 +4,9 @@ import os
 import re
 import sys
 
+from .config import ConfigError, load_config
 from .demo import demo_findings
+from .filetype import file_type_findings
 from .model import Finding, Kind, Target
 from .report import TerminalReporter
 
@@ -65,6 +67,11 @@ def main(argv=None):
     except InputError as problem:
         print(f"error: {problem}\n\n{USAGE}", file=sys.stderr)
         return 2
+    try:
+        next_actions = load_config().get("next_actions", {})
+    except ConfigError as problem:
+        print(f"error: {problem}", file=sys.stderr)
+        return 2
 
     reporter = TerminalReporter()
     reporter.start(args.prefix)
@@ -79,7 +86,7 @@ def main(argv=None):
         if args.demo:
             findings = demo_findings(target, args.prefix)
         else:
-            findings = [Finding(Kind.NOTE, "no checks yet (they arrive in Step 3)")]
+            findings = file_type_findings(target, next_actions)
         reporter.file(target, findings)
     reporter.summary()
     return 0

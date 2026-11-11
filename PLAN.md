@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Phase 1: Step 2 done, Step 3 is next · **Version:** none yet · **Last updated:** 2026-11-11
+> **Status:** Phase 1: Step 3 done, Step 4 is next · **Version:** none yet · **Last updated:** 2026-11-11
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -156,9 +156,10 @@ ctf-toolkit/
 - **Idea to learn:** keeping "finding things" separate from "showing things".
 - **Notes:** `[~]` for new data was Claude's pick, since the previews didn't show one. A file that exists but can't be read gets a warning in its own block, and the other files are still scanned. No real checks exist yet, so without `--demo` each block carries one note saying so.
 
-#### ☐ Step 3: File type and next actions
+#### ☑ Step 3: File type and next actions
 - **Goal:** for each file, say what it really is (from its first bytes, not its extension) and list what could be done next.
-- **You decide:** which file types to recognise first; the wording of the next actions for each type; whether the next actions live in the config so you can edit them (recommended).
+- **Decided (2026-11-11):** a small start: PNG, JPEG, zip, PDF and text; anything else is "unknown data". The signature table lives in the code (`toolkit/filetype.py`). The next actions live in `flagscan.toml`, each worded as what to do plus the command, with `{file}` replaced by the file's name.
+- **Notes:** a file with no known signature counts as text when at least 95% of its first 4,096 bytes are readable characters. A missing or broken `flagscan.toml` stops the run with an error. More types are added as Isaac meets them.
 - **Claude builds:** the type detector; `flagscan.toml` with a next-actions table; both shown in the file's report.
 - **Done when:** a PNG, a JPEG, a zip and a text file each report their real type and their own next actions. A PNG renamed to `.txt` is still reported as a PNG. Editing a next action in the config changes the output with no code change.
 - **Idea to learn:** magic bytes, and why the first bytes identify a file when the extension doesn't.
@@ -191,8 +192,17 @@ ctf-toolkit/
 - **Done when:** swapping two checks in the config swaps their run order with no code change. A test check that returns "new data" gets that data scanned too. A test check that crashes shows a warning and the scan still finishes. Tests still pass.
 - **Idea to learn:** queue-based search, and why skipping repeats and setting limits prevents endless loops.
 
-After Step 7 the tool is small but complete: for each file it gives the real type, the next actions,
-and any flag in plain sight. Every later step is "add a check and its sample".
+#### ☐ Step 8: Next-move advisor
+- **Goal:** logic that decides the right next move. After all the checks have run on a file, the advisor looks at everything found and decides which next actions to show, and in what order.
+- **You decide:** the first rules (for example: drop advice the tool already carried out; put the most promising move first; skip advice that makes no sense, such as `strings` on an empty file); how many actions to show.
+- **Claude builds:** the advisor, with each rule as one small Python function so rules can be added as we go.
+- **Done when:** an empty file no longer gets advice that needs content. Each rule has a sample that shows it firing. Tests still pass.
+- **Idea to learn:** rules that reason over findings, and why the per-type list stays as the fallback.
+- **Also, from now on:** every check may return its own next actions that fit what it saw. That is the other half of the logic, and it grows with each check.
+
+After Step 8 the tool is small but complete: for each file it gives the real type, any flag in plain
+sight, and next actions chosen by logic. Every later step is "add a check and its sample", plus any
+rules that go with it.
 
 ### Phase 2: Text decoding → v0.2
 
@@ -200,46 +210,46 @@ The command takes files only for now. How pasted text gets in is decided at the 
 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
-| ☐ | 8. Single decoders | Decode one layer: base64, hex, binary, decimal... | Which encodings; how strict each one is | Each one-layer sample gives its flag |
-| ☐ | 9. Decoder chains | Handle stacked layers (base64 of hex of...) | Longest chain; what counts as garbage; chains through the engine's queue, or a search inside one check | A 3-layer sample is solved and the output shows the path |
-| ☐ | 10. Brute decoders | Caesar/ROT13, ROT47, Atbash, reverse | Which ones; the rule that stops them multiplying | A ROT13 + base64 sample is solved. Random text gives no flag |
-| ☐ | 11. XOR | Single-byte keys; short repeating keys from the known flag start | How much proof before a key is trusted | XOR samples are solved. Noise samples give no fake flags |
-| ☐ | 12. Readable results | With no flag, show the most English-looking results | How to score; how many to show | Morse and ROT13-sentence samples show the right text first |
+| ☐ | 9. Single decoders | Decode one layer: base64, hex, binary, decimal... | Which encodings; how strict each one is | Each one-layer sample gives its flag |
+| ☐ | 10. Decoder chains | Handle stacked layers (base64 of hex of...) | Longest chain; what counts as garbage; chains through the engine's queue, or a search inside one check | A 3-layer sample is solved and the output shows the path |
+| ☐ | 11. Brute decoders | Caesar/ROT13, ROT47, Atbash, reverse | Which ones; the rule that stops them multiplying | A ROT13 + base64 sample is solved. Random text gives no flag |
+| ☐ | 12. XOR | Single-byte keys; short repeating keys from the known flag start | How much proof before a key is trusted | XOR samples are solved. Noise samples give no fake flags |
+| ☐ | 13. Readable results | With no flag, show the most English-looking results | How to score; how many to show | Morse and ROT13-sentence samples show the right text first |
 
 ### Phase 3: File basics → v0.3
 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
-| ☐ | 13. File type, deeper | Call out wrong extensions; recognise and repair broken headers; more types | Repair broken headers or only report | A PNG named `.txt` gets a wrong-extension warning. A PNG with a damaged header is still recognised |
-| ☐ | 14. Strings | Pull out readable text (plain and UTF-16); send encoded-looking pieces to the decoders (better after Phase 2) | Shortest string kept; what "encoded-looking" means | A base64 flag inside a binary file is found |
-| ☐ | 15. Hidden files | Files inside files, and data after a file's end | Which signatures to trust; keep in memory or save to disk | A zip stuck on the end of a PNG gives its flag |
-| ☐ | 16. Archives | Open zip, gzip and tar in memory and scan what's inside | Depth and size limits; what to say about password-protected files | A zip in a tar in a gzip gives its flag |
+| ☐ | 14. File type, deeper | Call out wrong extensions; recognise and repair broken headers; more types | Repair broken headers or only report | A PNG named `.txt` gets a wrong-extension warning. A PNG with a damaged header is still recognised |
+| ☐ | 15. Strings | Pull out readable text (plain and UTF-16); send encoded-looking pieces to the decoders (better after Phase 2) | Shortest string kept; what "encoded-looking" means | A base64 flag inside a binary file is found |
+| ☐ | 16. Hidden files | Files inside files, and data after a file's end | Which signatures to trust; keep in memory or save to disk | A zip stuck on the end of a PNG gives its flag |
+| ☐ | 17. Archives | Open zip, gzip and tar in memory and scan what's inside | Depth and size limits; what to say about password-protected files | A zip in a tar in a gzip gives its flag |
 
 ### Phase 4: PNG → v0.4
 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
-| ☐ | 17. Chunks | List chunks, read text chunks, verify checksums, spot data after the end | What to print and what to keep quiet | A text-chunk sample gives its flag. An edited chunk is reported |
-| ☐ | 18. Edited size | Recover the real width and height from the checksum; write a repaired copy | Where repaired files go | A cropped-height sample reports its real size |
-| ☐ | 19. Pixel bits as bytes | Read the lowest bit of each colour value (needs Pillow) | Which channels and orders | The LSB sample gives its flag. Without Pillow the check says "skipped" |
-| ☐ | 20. Bit planes as pictures | Save each bit plane as an image you can look at (needs Pillow) | Which planes; output folder | Text drawn into one plane is readable in the exported image |
-| ☐ | 21. Wider pixel scan | More bits and orders, zsteg-style | Build it, or wrap zsteg (wrapping needs Step 24) | A sample hidden in bit 2, BGR order is found |
+| ☐ | 18. Chunks | List chunks, read text chunks, verify checksums, spot data after the end | What to print and what to keep quiet | A text-chunk sample gives its flag. An edited chunk is reported |
+| ☐ | 19. Edited size | Recover the real width and height from the checksum; write a repaired copy | Where repaired files go | A cropped-height sample reports its real size |
+| ☐ | 20. Pixel bits as bytes | Read the lowest bit of each colour value (needs Pillow) | Which channels and orders | The LSB sample gives its flag. Without Pillow the check says "skipped" |
+| ☐ | 21. Bit planes as pictures | Save each bit plane as an image you can look at (needs Pillow) | Which planes; output folder | Text drawn into one plane is readable in the exported image |
+| ☐ | 22. Wider pixel scan | More bits and orders, zsteg-style | Build it, or wrap zsteg (wrapping needs Step 25) | A sample hidden in bit 2, BGR order is found |
 
 ### Phase 5: JPEG and metadata → v0.5
 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
-| ☐ | 22. JPEG structure | Comments; data after the end marker | What to print | Comment and after-end samples give their flags |
-| ☐ | 23. Metadata | EXIF fields; a notice when GPS data is present | Pillow, or exiftool (needs Step 24) | The EXIF sample gives its flag |
+| ☐ | 23. JPEG structure | Comments; data after the end marker | What to print | Comment and after-end samples give their flags |
+| ☐ | 24. Metadata | EXIF fields; a notice when GPS data is present | Pillow, or exiftool (needs Step 25) | The EXIF sample gives its flag |
 
 ### Phase 6: Outside tools → v0.6
 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
-| ☐ | 24. Tool adapter | One place that finds and runs outside programs; a way to list what's installed | D1 again: native Windows builds, or WSL | The listing shows each tool as found or missing. A missing tool never crashes a scan |
-| ☐ | 25. steghide | Try an empty passphrase, then candidates found earlier in the same scan (needs Step 24) | Where candidates come from; a passphrase option | The steghide sample gives its flag. Without steghide: "skipped" |
-| ☐ | 26. PNG tools | Wrap the ones you want: zsteg, pngcheck, exiftool, binwalk (needs Step 24) | Which tools; when both a built check and a wrapped tool exist, which runs | Each wrapped tool's results show up as findings |
-| ☐ | 27. Disk images | Sleuth Kit: partitions, file list, export files (deleted too), scan each (needs Step 24) | Count and size limits; which filesystems to test | A disk image with a deleted file gives its flag |
+| ☐ | 25. Tool adapter | One place that finds and runs outside programs; a way to list what's installed | D1 again: native Windows builds, or WSL | The listing shows each tool as found or missing. A missing tool never crashes a scan |
+| ☐ | 26. steghide | Try an empty passphrase, then candidates found earlier in the same scan (needs Step 25) | Where candidates come from; a passphrase option | The steghide sample gives its flag. Without steghide: "skipped" |
+| ☐ | 27. PNG tools | Wrap the ones you want: zsteg, pngcheck, exiftool, binwalk (needs Step 25) | Which tools; when both a built check and a wrapped tool exist, which runs | Each wrapped tool's results show up as findings |
+| ☐ | 28. Disk images | Sleuth Kit: partitions, file list, export files (deleted too), scan each (needs Step 25) | Count and size limits; which filesystems to test | A disk image with a deleted file gives its flag |
 
 Samples that need an outside tool to create (a steghide JPEG, a disk image) are made once and stored.
 
@@ -247,17 +257,21 @@ Samples that need an outside tool to create (a steghide JPEG, a disk image) are 
 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
-| ☐ | 28. Images to PDF | The original idea, plus changing image format (needs Pillow) | How converters are called, since the main command is flag prefix + files; page order rule; what happens to transparency | 3 images become one PDF with page2 before page10 |
-| ☐ | 29. Dumps to files | Hex dump or base64 text to a real file; show text in every encoding | Which dump formats to accept | A pasted hex dump rebuilds the original file byte for byte |
+| ☐ | 29. Images to PDF | The original idea, plus changing image format (needs Pillow) | How converters are called, since the main command is flag prefix + files; page order rule; what happens to transparency | 3 images become one PDF with page2 before page10 |
+| ☐ | 30. Dumps to files | Hex dump or base64 text to a real file; show text in every encoding | Which dump formats to accept | A pasted hex dump rebuilds the original file byte for byte |
 
 ### Phase 8: Output and comfort → v1.0
 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
-| ☐ | 30. Save and export | An option that saves extracted files; a JSON report | Folder layout; what the report holds | The option produces the files. The JSON lists every finding |
-| ☐ | 31. Ease of use | No-argument mode (paste or drag a file in); install as a `flagscan` command | What the no-argument mode asks | `flagscan hkcert26 file.png` works from any folder |
+| ☐ | 31. Save and export | An option that saves extracted files; a JSON report | Folder layout; what the report holds | The option produces the files. The JSON lists every finding |
+| ☐ | 32. Ease of use | No-argument mode (paste or drag a file in); install as a `flagscan` command | What the no-argument mode asks | `flagscan hkcert26 file.png` works from any folder |
 
 ## 6. Upgrade recipes
+
+**Add a next-move rule:** say the rule in one sentence ("when X was found, suggest Y"). Add a sample
+where it should fire. Write it as one function in the advisor, or inside the check that notices X.
+Run all tests.
 
 **Add a new trick (a check):**
 1. Say the trick in one sentence.
@@ -324,6 +338,11 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-11 | Five kinds of Finding: flag, note, warning, next action, new data. "Skipped" and "crashed" wait for Step 7 | Isaac's choice. Adding a kind later is a small change | 2 |
 | 2026-11-11 | A Finding records six things: kind, message, check, where, how, data | Isaac's choice. "Where" and "how" stay separate so they can be shown or exported on their own | 2 |
 | 2026-11-11 | Colour: flags green, warnings yellow, off when the output is piped or saved | Isaac's choice | 2 |
+| 2026-11-11 | File types to start: PNG, JPEG, zip, PDF, text | Isaac's choice: a small start, more added as they come up | 3 |
+| 2026-11-11 | Signatures live in the code; next actions live in `flagscan.toml` | Isaac's choice. Signatures are raw bytes, awkward in a text file; advice is text and should be editable | 3 |
+| 2026-11-11 | Each next action says what to do and gives the command, with the file's name filled in | Isaac's choice | 3 |
+| 2026-11-11 | The tool gets logic for the right next move, added to over time: each check gives advice that fits what it saw, and an advisor runs after the checks | Isaac: "it is important to implement logic inside the tool like what's the correct next move and we can add on more about it on going" | 8, all checks |
+| 2026-11-11 | Rules are written in code first (one small function each); simple ones can move to the config later | Isaac's choice | 8 |
 
 ## 9. Plan change log
 
@@ -332,6 +351,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-10 | First draft, written by Claude at Isaac's request |
 | 2026-11-10 | Isaac's design input. The command is now flag format + files, with one report per file. File type and next actions moved into Phase 1 as the new Step 3, so Phase 1 has 7 steps and every later step moved up one number. The old "real file type" step became "File type, deeper" (Step 13). Linking files together went to the Backlog as the long-term goal |
 | 2026-11-10 | The Record beat changed: each step now ends with a pull request on GitHub that Isaac merges, in place of a local commit |
+| 2026-11-11 | New Step 8, "Next-move advisor", added at the end of Phase 1 at Isaac's request. Every later step moved up one number (the tool adapter is now Step 25). Step 3 is unchanged: its per-type list becomes the fallback |
 
 ## 10. Where the old build did each thing
 

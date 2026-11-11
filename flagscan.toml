@@ -1,0 +1,34 @@
+# flagscan's settings. Edit the text here to change what the tool tells you; no code changes needed.
+
+# What you could do next, for each file type the tool recognises.
+# {file} is replaced by the name of the file being scanned.
+# Use 'single quotes' around each action, so quotes and backslashes inside it are kept as typed.
+[next_actions]
+png = [
+    'Check the chunks and checksums: pngcheck -v {file}',
+    'Check the pixel bits for hidden data: zsteg -a {file}',
+    'Look for files hidden inside: binwalk {file}',
+]
+jpg = [
+    'Read the metadata: exiftool {file}',
+    'Try steghide with an empty passphrase: steghide extract -sf {file} -p ""',
+    'Look for files hidden inside: binwalk {file}',
+]
+zip = [
+    'List what is inside: unzip -l {file}',
+    'Read the archive comment: unzip -z {file}',
+]
+pdf = [
+    'Pull out the text: pdftotext {file} -',
+    'Read the metadata: exiftool {file}',
+    'Look for files hidden inside: binwalk {file}',
+]
+text = [
+    'Read it: look for anything that seems encoded (base64, hex, binary)',
+    'Try likely encodings: paste the text into CyberChef and use Magic',
+]
+unknown = [
+    'Pull out readable text: strings {file}',
+    'Look at the first bytes: xxd {file} | head',
+    'Look for known files inside: binwalk {file}',
+]
