@@ -290,7 +290,34 @@ READABLE_ENOUGH = 1.2    # the lowest total score that counts as readable
 ENOUGH_KNOWN_WORDS = 0.25   # at least this share of the letters must sit in common words
 
 
+# CTF text often swaps letters for look-alike digits and symbols: f1@g, p@ssw0rd, h1dd3n.
+# Before looking for words, the score reads those back as letters. A 1 can stand for i or l
+# (h1dden, f1ag), so both readings are tried and the better one counts.
+_LOOK_ALIKES = b"034578@$!"
+_AS_LETTERS = b"oeastbasi"
+LEET_READINGS = [bytes.maketrans(_LOOK_ALIKES + b"1", _AS_LETTERS + b"i"),
+                 bytes.maketrans(_LOOK_ALIKES + b"1", _AS_LETTERS + b"l")]
+
+
+_MIXED_WORD = re.compile(rb"[A-Za-z0-9@$!]+")
+
+
+def _read_look_alikes(data, reading):
+    """Swap look-alikes for letters, but only inside words of 3 or more characters that already
+    hold a real letter. That leaves numbers alone: "73 61 6e" must not turn into words."""
+    def swap(match):
+        word = match.group()
+        return word.translate(reading) if len(word) >= 3 and _HAS_LETTERS.search(word) else word
+    return _MIXED_WORD.sub(swap, data)
+
+
 def english_score(data):
+    """The best of three readings: the data as written, and with look-alike symbols read as letters."""
+    data = data[:2000]
+    return max(_score(data), *(_score(_read_look_alikes(data, reading)) for reading in LEET_READINGS))
+
+
+def _score(data):
     """How much the data reads like English. Real sentences score about 1.4 to 2; gibberish under 1.
 
     Two signals are added together. Letter frequency: English leans on e, t, a, o, and gibberish
@@ -298,7 +325,6 @@ def english_score(data):
     letters that sit in everyday words (COMMON_WORDS) or CTF words (CTF_WORDS), from 0 to 1. Letter frequency alone is fooled by short text
     and by English written backwards, so a result also needs enough common words to count.
     """
-    data = data[:2000]
     if len(data) < 8 or 1 - len(data.translate(None, _LETTERS_AND_SPACES)) / len(data) < 0.8:
         return 0.0
     text = data.decode("latin-1").lower()

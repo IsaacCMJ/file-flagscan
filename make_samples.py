@@ -200,6 +200,9 @@ SAMPLES += [
     Sample("decoy_and_hint.txt", b"sample{this_one_is_a_decoy}\n" + base64.b64encode(b"that flag is not the answer, the key is hidden") + b"\n",
            "text", ["sample{this_one_is_a_decoy}"], "a flag in plain sight plus a decoded hint: both must be shown",
            readable=["that flag is not the answer, the key is hidden"]),
+    Sample("leet_hint.txt", base64.b64encode(b"th3 p@ssw0rd 1s h1dd3n 1ns1d3 th3 f1l3") + b"\n", "text", [],
+           "a hint written with digits and symbols for letters (0 for o, 1 for i or l, @ for a)",
+           readable=["th3 p@ssw0rd 1s h1dd3n 1ns1d3 th3 f1l3"]),
 ]
 
 

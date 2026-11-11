@@ -188,6 +188,14 @@ class ReadableResults(unittest.TestCase):
         self.assertFalse(set(hint.decode().split()) & decoding.COMMON_WORDS)
         self.assertGreater(decoding.english_score(hint), decoding.READABLE_ENOUGH)
 
+    def test_look_alike_symbols_are_read_as_letters(self):
+        score = decoding.english_score
+        self.assertGreater(score(b"th3 p@ssw0rd 1s h1dd3n"), decoding.READABLE_ENOUGH)
+        self.assertGreater(score(b"th3 f1@g 1s 1n th3 f1l3"), decoding.READABLE_ENOUGH, "1 read as l in f1@g and f1l3")
+        self.assertGreater(score(b"7h3 k3y 15 x0r"), decoding.READABLE_ENOUGH, "7 as t, 5 as s")
+        self.assertEqual(score(b"93 41 07 55 18 26 30"), 0.0, "plain numbers are not words")
+        self.assertEqual(score(b"c2FtcGxle29uZV9sYXllcl9iYXNlNjR9"), 0.0, "base64 still isn't language")
+
     def test_the_two_word_lists_do_not_overlap(self):
         self.assertEqual(decoding.COMMON_WORDS & decoding.CTF_WORDS, frozenset())
 
