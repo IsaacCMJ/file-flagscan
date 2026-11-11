@@ -234,7 +234,7 @@ The command takes files only for now. How pasted text gets in is decided at the 
   **Notes:** Claude recommended 2 bytes of proof and skipping XOR after a rotation, because that pairing produced a believable fake flag in the old build; Isaac chose otherwise, so an occasional wrong flag from XOR is expected. The report always shows the key and the path (`via base64 -> xor key 'KEY'`) so each one can be judged. With 1 byte of proof, the longest key found is one byte shorter than the known start: 6 for `sample{`, 7 for `academy{`, 8 for `hkcert26{`. The repeating-key method only works when the data starts with the flag. Each search tries XOR on at most 60 results, nearest first. Worst case measured: a 60 KB text of 1,000 random base64 lines takes about 6.5 seconds. The whole-file check is `xor_file` and runs on text and unknown data.
 
 - **Step 13 decided (2026-11-11, by Isaac):** a decoded result counts as readable by two signals added together: how English-like its letters are, and what share of it is made of common words. The best 5 are shown for each file (`readable` under `[limits]` in `flagscan.toml`). They are always shown, even when the file also gave a flag. Each one is a `[*]` note that starts with `readable:` and has its path underneath.
-  **Notes:** a result needs a quarter of its letters in common words to count at all; that is what keeps out wrong Caesar shifts and English written backwards. The word list (about 130 everyday and CTF words) is `COMMON_WORDS` in `toolkit/decoding.py`; a message made only of unlisted words won't be shown, so add words there when one is missed. A result that contains a flag is reported as the flag, not also as a readable message. A longer chain costs a little score, so a direct decoding ranks above a coincidence several layers deep.
+  **Notes:** a result needs a quarter of its letters in common words to count at all; that is what keeps out wrong Caesar shifts and English written backwards. There are two word lists in `toolkit/decoding.py`: `COMMON_WORDS` for everyday English and `CTF_WORDS` for CTF vocabulary (flag, key, cipher, decrypt, xor...). Both count. A message made only of unlisted words won't be shown, so when a hint is missed, add its key words to `CTF_WORDS`. A result that contains a flag is reported as the flag, not also as a readable message. A longer chain costs a little score, so a direct decoding ranks above a coincidence several layers deep.
 
 ### Phase 3: File basics → v0.3
 
@@ -388,6 +388,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-11 | The top 5 readable results are shown per file | Isaac's choice. More chances to include the right one | 13 |
 | 2026-11-11 | Readable results are always shown, even beside a flag | Isaac's choice. A file can hold both a decoy flag and a real hint | 13 |
 | 2026-11-11 | Readable results appear as `[*]` notes starting with `readable:` | Isaac's choice. No new symbol to learn | 13 |
+| 2026-11-11 | CTF vocabulary gets its own list, `CTF_WORDS`, separate from the everyday words; the readable score counts both | Isaac: "make another variable just for ctf words". It makes the CTF list easy to find and grow | 13 |
 
 ## 9. Plan change log
 

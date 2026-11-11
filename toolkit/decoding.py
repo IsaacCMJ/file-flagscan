@@ -274,8 +274,17 @@ COMMON_WORDS = frozenset("""the be to of and a in that have i it for not on with
 from they we say her she or an will my one all would there their what so up out if about who get which go me
 when make can like time no just him know take into year your good some could them see other than then now look
 only come its over think also back after use two how our work first well way even new want because any these
-give day most us is are was were has had flag key password secret hidden here hello world find found answer code
-file inside second third message meeting hint open door next try under behind where""".split())
+give day most us is are was were has had here hello world find found inside second third meeting open door
+next try under behind where""".split())
+
+# Words that turn up in CTF hints and messages. Kept apart from the everyday words so the list
+# is easy to find and add to: when the tool misses a hint, put its key words here.
+CTF_WORDS = frozenset("""flag key password passphrase secret hidden hint clue answer code message file cipher
+decode encode decrypt encrypt decrypted encrypted base hex binary xor rot caesar hash salt token admin root
+user login shell exploit reverse crypto stego steganography forensics challenge ctf capture solve solved
+image picture pixel pixels metadata zip archive extract""".split())
+
+KNOWN_WORDS = COMMON_WORDS | CTF_WORDS   # what the readable score counts as real words
 
 READABLE_ENOUGH = 1.2    # the lowest total score that counts as readable
 ENOUGH_KNOWN_WORDS = 0.25   # at least this share of the letters must sit in common words
@@ -285,8 +294,8 @@ def english_score(data):
     """How much the data reads like English. Real sentences score about 1.4 to 2; gibberish under 1.
 
     Two signals are added together. Letter frequency: English leans on e, t, a, o, and gibberish
-    doesn't (about 1.0 for English, 0.2 for random letters). Common words: the share of the
-    letters that sit in everyday words (0 to 1). Letter frequency alone is fooled by short text
+    doesn't (about 1.0 for English, 0.2 for random letters). Known words: the share of the
+    letters that sit in everyday words (COMMON_WORDS) or CTF words (CTF_WORDS), from 0 to 1. Letter frequency alone is fooled by short text
     and by English written backwards, so a result also needs enough common words to count.
     """
     data = data[:2000]
@@ -297,7 +306,7 @@ def english_score(data):
     if not letters:
         return 0.0
     letter_score = (sum(_LETTER_WEIGHT[char] for char in letters) / len(letters) + 1.75) / 0.5
-    word_share = sum(len(word) for word in re.findall(r"[a-z]+", text) if word in COMMON_WORDS) / len(letters)
+    word_share = sum(len(word) for word in re.findall(r"[a-z]+", text) if word in KNOWN_WORDS) / len(letters)
     if word_share < ENOUGH_KNOWN_WORDS:
         return 0.0
     return letter_score + word_share

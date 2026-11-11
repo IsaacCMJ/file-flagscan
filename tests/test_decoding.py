@@ -182,6 +182,15 @@ class ReadableResults(unittest.TestCase):
         self.assertEqual(score(b"c2FtcGxle29uZV9sYXllcl9iYXNlNjR9"), 0.0, "base64 is not language")
         self.assertEqual(score(b"tiny"), 0.0)
 
+    def test_ctf_words_count_as_real_words(self):
+        # every word here comes from CTF_WORDS, none from the everyday list
+        hint = b"decrypt cipher xor key extract hidden flag"
+        self.assertFalse(set(hint.decode().split()) & decoding.COMMON_WORDS)
+        self.assertGreater(decoding.english_score(hint), decoding.READABLE_ENOUGH)
+
+    def test_the_two_word_lists_do_not_overlap(self):
+        self.assertEqual(decoding.COMMON_WORDS & decoding.CTF_WORDS, frozenset())
+
     def test_at_most_five_are_shown(self):
         import base64
         sentences = [f"this is message number {word} and it is the one".encode()
