@@ -247,6 +247,38 @@ SAMPLES += [
 ]
 
 
+def unreadable(count):
+    """Bytes with no readable run in them at all, so a sample's strings are exactly the ones put there."""
+    return bytes(_noise.choice(range(128, 256)) for _ in range(count))
+
+
+def binary_with(*texts):
+    """A binary file: unreadable bytes with the given pieces of text scattered through it."""
+    data = unreadable(300)
+    for text in texts:
+        data += text + b"\x00" + unreadable(200)
+    return data
+
+
+# Step 15: strings inside binary files
+SAMPLES += [
+    Sample("strings_base64.dat", binary_with(b"version 1.0.4", b"token=" + base64.b64encode(b"sample{base64_in_a_binary}")),
+           "unknown data", ["sample{base64_in_a_binary}"], "a base64 flag inside a binary file", "base64"),
+    Sample("strings_utf16.dat", binary_with("the flag is sample{wide_text}".encode("utf-16-le")),
+           "unknown data", ["sample{wide_text}"],
+           "a flag stored as UTF-16, with a zero byte after every character", "utf-16"),
+    Sample("strings_utf16_base64.dat", binary_with(base64.b64encode(b"sample{wide_and_encoded}").decode().encode("utf-16-le")),
+           "unknown data", ["sample{wide_and_encoded}"], "base64 stored as UTF-16", "utf-16 -> base64"),
+    Sample("strings_rot13.dat", binary_with(b"build 20261111", caesar(b"sample{rotated_in_a_binary}", 13)),
+           "unknown data", ["sample{rotated_in_a_binary}"],
+           "a rot13 flag inside a binary: found because every string goes through the decoders", "rot13"),
+    Sample("strings_keywords.dat", binary_with(b"password=hunter2", b"libc.so.6", b"hint: look at the pixels"),
+           "unknown data", [], "strings that mention CTF words are listed with their position"),
+    Sample("strings_hint.dat", binary_with(base64.b64encode(b"the key is hidden in the second file")),
+           "unknown data", [], "a base64 hint inside a binary", readable=["the key is hidden in the second file"]),
+]
+
+
 def build(folder=SAMPLES_DIR):
     """Write every sample into the folder and return the folder."""
     folder = Path(folder)

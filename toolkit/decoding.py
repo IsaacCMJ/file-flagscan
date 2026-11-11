@@ -235,8 +235,8 @@ def xor_attacks(data, pattern, starts):
     found = set()
     # 1) single-byte key: only 255 possibilities, so try them all.
     for key in range(1, 256):
-        if bytes([0x7B ^ key]) not in data:
-            continue   # a flag needs a "{"; if this key can't produce one, skip the work
+        if bytes([0x7B ^ key]) not in data or bytes([0x7D ^ key]) not in data:
+            continue   # a flag needs a "{" and a "}"; if this key can't produce both, skip the work
         for match in pattern.finditer(data.translate(_XOR_TABLES[key])):
             flag = match.group().decode("ascii")
             if flag not in found:
@@ -250,8 +250,8 @@ def xor_attacks(data, pattern, starts):
             continue
         stream = bytes(a ^ b for a, b in zip(data, start))
         for length in range(2, len(start) - XOR_PROOF + 1):
-            if any(stream[i] != stream[i % length] for i in range(length, len(start))):
-                continue
+            if stream[length:] != stream[:-length]:
+                continue   # not repeating every `length` bytes (compares the stream with itself, shifted)
             key = stream[:length]
             if not any(key):
                 continue   # a key of zeros changes nothing: the flag is already in plain sight
@@ -300,6 +300,7 @@ LEET_READINGS = [bytes.maketrans(_LOOK_ALIKES + b"1", _AS_LETTERS + b"i"),
 
 
 _MIXED_WORD = re.compile(rb"[A-Za-z0-9@$!]+")
+_HAS_LOOK_ALIKES = re.compile(rb"[0134578@$!]")
 
 
 def _read_look_alikes(data, reading):
@@ -314,7 +315,10 @@ def _read_look_alikes(data, reading):
 def english_score(data):
     """The best of three readings: the data as written, and with look-alike symbols read as letters."""
     data = data[:2000]
-    return max(_score(data), *(_score(_read_look_alikes(data, reading)) for reading in LEET_READINGS))
+    plain = _score(data)
+    if not _HAS_LOOK_ALIKES.search(data):
+        return plain   # nothing to read differently, so skip the extra work
+    return max(plain, *(_score(_read_look_alikes(data, reading)) for reading in LEET_READINGS))
 
 
 def _score(data):
@@ -322,20 +326,23 @@ def _score(data):
 
     Two signals are added together. Letter frequency: English leans on e, t, a, o, and gibberish
     doesn't (about 1.0 for English, 0.2 for random letters). Known words: the share of the
-    letters that sit in everyday words (COMMON_WORDS) or CTF words (CTF_WORDS), from 0 to 1. Letter frequency alone is fooled by short text
-    and by English written backwards, so a result also needs enough common words to count.
+    letters that sit in everyday words (COMMON_WORDS) or CTF words (CTF_WORDS), from 0 to 1.
+    Letter frequency alone is fooled by short text and by English written backwards, so a
+    result also needs enough known words to count.
     """
     if len(data) < 8 or 1 - len(data.translate(None, _LETTERS_AND_SPACES)) / len(data) < 0.8:
         return 0.0
-    text = data.decode("latin-1").lower()
-    letters = [char for char in text if char in _LETTER_WEIGHT]
-    if not letters:
-        return 0.0
-    letter_score = (sum(_LETTER_WEIGHT[char] for char in letters) / len(letters) + 1.75) / 0.5
-    known = [word for word in re.findall(r"[a-z]+", text) if word in KNOWN_WORDS]
-    word_share = sum(len(word) for word in known) / len(letters)
-    if word_share < ENOUGH_KNOWN_WORDS or len(known) < 2:
+    # The word test comes first because it is cheap and nearly all gibberish fails it,
+    # which saves weighing every letter of a result that was never going to count.
+    words = re.findall(r"[a-z]+", data.decode("latin-1").lower())
+    known = [word for word in words if word in KNOWN_WORDS]
+    if len(known) < 2:
         return 0.0   # one known word can be chance (a piece of a flag such as Rot_Thirteen); two is a message
+    letter_count = sum(len(word) for word in words)
+    word_share = sum(len(word) for word in known) / letter_count
+    if word_share < ENOUGH_KNOWN_WORDS:
+        return 0.0
+    letter_score = (sum(_LETTER_WEIGHT[char] for word in words for char in word) / letter_count + 1.75) / 0.5
     return letter_score + word_share
 
 
