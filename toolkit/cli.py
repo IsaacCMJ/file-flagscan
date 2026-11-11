@@ -4,6 +4,10 @@ import os
 import re
 import sys
 
+from .demo import demo_findings
+from .model import Finding, Kind, Target
+from .report import TerminalReporter
+
 USAGE = """\
 usage:   python flagscan.py <flag prefix> <file> [more files]
 example: python flagscan.py hkcert26 chall.png notes.txt
@@ -49,6 +53,7 @@ def check_input(prefix, files):
 def main(argv=None):
     parser = _Parser(prog="flagscan.py", add_help=False)
     parser.add_argument("-h", "--help", action="store_true")
+    parser.add_argument("--demo", action="store_true")  # show one hand-made finding of each kind
     parser.add_argument("prefix", nargs="?")
     parser.add_argument("files", nargs="*")
     try:
@@ -61,7 +66,20 @@ def main(argv=None):
         print(f"error: {problem}\n\n{USAGE}", file=sys.stderr)
         return 2
 
-    print(f"flag prefix: {args.prefix}  (flags look like {args.prefix}{{...}})")
+    reporter = TerminalReporter()
+    reporter.start(args.prefix)
     for path in args.files:
-        print(f"{path}: {os.path.getsize(path):,} bytes")
+        try:
+            with open(path, "rb") as handle:
+                target = Target(name=path, data=handle.read())
+        except OSError as problem:
+            unread = Finding(Kind.WARNING, f"could not read the file: {problem.strerror}")
+            reporter.file(Target(name=path, data=b""), [unread])
+            continue
+        if args.demo:
+            findings = demo_findings(target, args.prefix)
+        else:
+            findings = [Finding(Kind.NOTE, "no checks yet (they arrive in Step 3)")]
+        reporter.file(target, findings)
+    reporter.summary()
     return 0
