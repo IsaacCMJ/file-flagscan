@@ -276,22 +276,25 @@ The command takes files only for now. How pasted text gets in is decided at the 
 | ☐ | 26. steghide | Try an empty passphrase, then candidates found earlier in the same scan (needs Step 25) | Where candidates come from; a passphrase option | The steghide sample gives its flag. Without steghide: "skipped" |
 | ☐ | 27. PNG tools | Wrap the ones you want: zsteg, pngcheck, exiftool, binwalk (needs Step 25) | Which tools; when both a built check and a wrapped tool exist, which runs | Each wrapped tool's results show up as findings |
 | ☐ | 28. Disk images | Sleuth Kit: partitions, file list, export files (deleted too), scan each (needs Step 25) | Count and size limits; which filesystems to test | A disk image with a deleted file gives its flag |
+| ☐ | 29. Network captures | Wireshark's command-line tool, tshark: rebuild each conversation in a pcap or pcapng, pull out the files that were transferred, and scan each (needs Step 25) | Which kinds of traffic to rebuild first (web, FTP, plain TCP); count and size limits | A capture where a file was sent over the network gives the flag inside that file. A flag split across packets is found. Without tshark: "skipped" |
 
-Samples that need an outside tool to create (a steghide JPEG, a disk image) are made once and stored.
+Samples that need an outside tool to create (a steghide JPEG, a disk image, a network capture) are made once and stored.
+
+Network captures are already recognised (Step 14), and the flag search and strings checks already run on a capture's raw bytes, so a flag sent as plain text is found today. Step 29 is for what that misses: flags split across packets, files sent over the network, and compressed traffic.
 
 ### Phase 7: Converters → v0.7
 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
-| ☐ | 29. Images to PDF | The original idea, plus changing image format (needs Pillow) | How converters are called, since the main command is flag prefix + files; page order rule; what happens to transparency | 3 images become one PDF with page2 before page10 |
-| ☐ | 30. Dumps to files | Hex dump or base64 text to a real file; show text in every encoding | Which dump formats to accept | A pasted hex dump rebuilds the original file byte for byte |
+| ☐ | 30. Images to PDF | The original idea, plus changing image format (needs Pillow) | How converters are called, since the main command is flag prefix + files; page order rule; what happens to transparency | 3 images become one PDF with page2 before page10 |
+| ☐ | 31. Dumps to files | Hex dump or base64 text to a real file; show text in every encoding | Which dump formats to accept | A pasted hex dump rebuilds the original file byte for byte |
 
 ### Phase 8: Output and comfort → v1.0
 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
-| ☐ | 31. Save and export | An option that saves extracted files; a JSON report | Folder layout; what the report holds | The option produces the files. The JSON lists every finding |
-| ☐ | 32. Ease of use | No-argument mode (paste or drag a file in); install as a `flagscan` command | What the no-argument mode asks | `flagscan hkcert26 file.png` works from any folder |
+| ☐ | 32. Save and export | An option that saves extracted files; a JSON report | Folder layout; what the report holds | The option produces the files. The JSON lists every finding |
+| ☐ | 33. Ease of use | No-argument mode (paste or drag a file in); install as a `flagscan` command | What the no-argument mode asks | `flagscan hkcert26 file.png` works from any folder |
 
 ## 6. Upgrade recipes
 
@@ -407,6 +410,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-11 | The report shows a count plus up to 8 strings that mention a CTF word | Isaac's choice. A real binary can hold thousands of strings | 15 |
 | 2026-11-11 | Advice the tool has already carried out is dropped (the `already_done` rule) | Isaac's choice. The to-do list should only hold things still worth doing | 15 |
 | 2026-11-11 | At most 500 strings per file are decoded, adjustable in the config | Isaac's choice. Claude's addition: without a limit a large program takes minutes | 15 |
+| 2026-11-11 | Network captures get their own step in Phase 6, by wrapping Wireshark's tshark | Isaac: "add wireshark into the phase 6". Understanding traffic is a big job that Wireshark already does well, so the tool wraps it once the adapter exists | 29 |
 
 ## 9. Plan change log
 
@@ -416,6 +420,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-10 | Isaac's design input. The command is now flag format + files, with one report per file. File type and next actions moved into Phase 1 as the new Step 3, so Phase 1 has 7 steps and every later step moved up one number. The old "real file type" step became "File type, deeper" (Step 13). Linking files together went to the Backlog as the long-term goal |
 | 2026-11-10 | The Record beat changed: each step now ends with a pull request on GitHub that Isaac merges, in place of a local commit |
 | 2026-11-11 | New Step 8, "Next-move advisor", added at the end of Phase 1 at Isaac's request. Every later step moved up one number (the tool adapter is now Step 25). Step 3 is unchanged: its per-type list becomes the fallback |
+| 2026-11-11 | New Step 29, "Network captures" (Wireshark / tshark), added to the end of Phase 6 at Isaac's request. The steps of Phases 7 and 8 moved up one number (Images to PDF is now Step 30) |
 
 ## 10. Where the old build did each thing
 
