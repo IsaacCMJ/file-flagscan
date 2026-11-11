@@ -1,7 +1,8 @@
-"""Flag search: looks through a file's raw bytes for flags that start with the given prefix."""
+"""Check: looks through a file's raw bytes for flags that start with the given prefix."""
 import re
 
-from .model import Finding, Kind
+from ..model import Finding, Kind
+from . import check
 
 # What may sit between the braces: 1 to 200 printable characters, with no spaces and no braces.
 # Keeping it to printable characters is what stops random binary data from "matching" as a flag.
@@ -13,10 +14,11 @@ def flag_pattern(prefix):
     return re.compile(re.escape(prefix.encode()) + _BODY, re.IGNORECASE)
 
 
-def flag_findings(target, prefix):
+@check("flag_search", about="Flags in plain sight in the file's raw bytes")
+def flag_search(target, context):
     """One finding per different flag in the file, with the offset where it first appears."""
     findings, seen = [], set()
-    for match in flag_pattern(prefix).finditer(target.data):
+    for match in flag_pattern(context.prefix).finditer(target.data):
         flag = match.group()
         if flag in seen:
             continue
