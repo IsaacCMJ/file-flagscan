@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Phase 2 in progress: Step 12 done, Step 13 is next · **Version:** v0.1 · **Last updated:** 2026-11-11
+> **Status:** Phase 2 complete (Steps 9 to 13). Next: Isaac's end-of-phase check, then Phase 3 · **Version:** v0.2 once Step 13 is merged · **Last updated:** 2026-11-11
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -219,7 +219,7 @@ The command takes files only for now. How pasted text gets in is decided at the 
 | ☑ | 10. Decoder chains | Handle stacked layers (base64 of hex of...) | Longest chain; what counts as garbage; chains through the engine's queue, or a search inside one check | A 3-layer sample is solved and the output shows the path |
 | ☑ | 11. Brute decoders | Caesar/ROT13, ROT47, Atbash, reverse | Which ones; the rule that stops them multiplying | A ROT13 + base64 sample is solved. Random text gives no flag |
 | ☑ | 12. XOR | Single-byte keys; short repeating keys from the known flag start | How much proof before a key is trusted | XOR samples are solved. Noise samples give no fake flags |
-| ☐ | 13. Readable results | With no flag, show the most English-looking results | How to score; how many to show | Morse and ROT13-sentence samples show the right text first |
+| ☑ | 13. Readable results | With no flag, show the most English-looking results | How to score; how many to show | Morse and ROT13-sentence samples show the right text first |
 
 - **Step 9 decided (2026-11-11, Claude's recommended choices while Isaac was away; change any of them):** pasted text gets in through a new option, `--text '...'`, which works with or without files. Encodings: base64 (normal and URL-safe, missing `=` padding accepted), base32, hex (also `0x41`, `41 42`, `41:42`), binary in groups of eight, decimal and octal character codes, URL percent-encoding, and morse. Every decoder is strict: it refuses input that isn't its kind, and nothing shorter than 8 characters is tried. The tool tries the whole text, each line, and each long unbroken word, because encoded text usually sits inside ordinary writing.
   **Notes:** the decoders live in `toolkit/decoding.py`, one function each with `@decoder("name")` on it. The check is `decode` and runs on text only; the engine now skips a check for file types it doesn't declare, so one sequence list serves every file. This step decodes one layer; stacked layers are Step 10.
@@ -232,6 +232,9 @@ The command takes files only for now. How pasted text gets in is decided at the 
 
 - **Step 12 decided (2026-11-11, by Isaac):** both XOR methods: every single-byte key is tried, and a repeating key is worked out from the flag's known start. A repeating key is trusted once it has been seen repeating for 1 byte. XOR is tried on bytes that come out of hex or base64 decoding, and on whole files of up to 64 KB. XOR is allowed after a letter-rotation step.
   **Notes:** Claude recommended 2 bytes of proof and skipping XOR after a rotation, because that pairing produced a believable fake flag in the old build; Isaac chose otherwise, so an occasional wrong flag from XOR is expected. The report always shows the key and the path (`via base64 -> xor key 'KEY'`) so each one can be judged. With 1 byte of proof, the longest key found is one byte shorter than the known start: 6 for `sample{`, 7 for `academy{`, 8 for `hkcert26{`. The repeating-key method only works when the data starts with the flag. Each search tries XOR on at most 60 results, nearest first. Worst case measured: a 60 KB text of 1,000 random base64 lines takes about 6.5 seconds. The whole-file check is `xor_file` and runs on text and unknown data.
+
+- **Step 13 decided (2026-11-11, by Isaac):** a decoded result counts as readable by two signals added together: how English-like its letters are, and what share of it is made of common words. The best 5 are shown for each file (`readable` under `[limits]` in `flagscan.toml`). They are always shown, even when the file also gave a flag. Each one is a `[*]` note that starts with `readable:` and has its path underneath.
+  **Notes:** a result needs a quarter of its letters in common words to count at all; that is what keeps out wrong Caesar shifts and English written backwards. There are two word lists in `toolkit/decoding.py`: `COMMON_WORDS` for everyday English and `CTF_WORDS` for CTF vocabulary (flag, key, cipher, decrypt, xor...). Both count. Words written with look-alike digits and symbols are read as letters first (0 as o, 1 as i or l, 3 as e, 4 as a, 5 as s, 7 as t, 8 as b, @ as a, $ as s, ! as i), so `th3 p@ssw0rd 1s h1dd3n` counts; this applies only inside words of 3 or more characters that hold a real letter, so plain numbers stay numbers. A result needs at least two known words. A message made only of unlisted words won't be shown, so when a hint is missed, add its key words to `CTF_WORDS`. A result that contains a flag is reported as the flag, not also as a readable message. A longer chain costs a little score, so a direct decoding ranks above a coincidence several layers deep.
 
 ### Phase 3: File basics → v0.3
 
@@ -338,6 +341,8 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 - Very large files: a Target holds the whole file in memory, which won't suit a multi-gigabyte disk image
 - Decoding: compressed data inside a chain (base64 of gzip or zlib)
 - Decoding: an encoded word inside a decoded sentence ("the key is aGVsbG8...") is only caught at the first level
+- A next-move rule for readable messages: when a decoded message mentions a password or key, suggest trying it on the other files (a first small piece of linking files together)
+- Report text that looks like the inside of a flag (symbol-words joined by underscores, such as `r0t_th1rteen`) as a possible flag when the prefix and braces are missing. Offered in Step 13; Isaac chose not to for now
 
 ## 8. Decision log
 
@@ -380,6 +385,12 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-11 | A repeating key needs 1 byte of proof | Isaac's choice. Finds keys one byte longer than the 2-byte rule would; Isaac accepts the occasional fake flag | 12 |
 | 2026-11-11 | XOR is tried on decoded bytes and on whole files up to 64 KB | Isaac's choice. A challenge may hand over the XORed bytes as a file | 12 |
 | 2026-11-11 | XOR is allowed after a rotation step | Isaac's choice. Isaac's call, against Claude's recommendation | 12 |
+| 2026-11-11 | Readable results are scored by letter frequency plus common words | Isaac's choice. Letter frequency alone ranked gibberish above the real answer on short text in the old build | 13 |
+| 2026-11-11 | The top 5 readable results are shown per file | Isaac's choice. More chances to include the right one | 13 |
+| 2026-11-11 | Readable results are always shown, even beside a flag | Isaac's choice. A file can hold both a decoy flag and a real hint | 13 |
+| 2026-11-11 | Readable results appear as `[*]` notes starting with `readable:` | Isaac's choice. No new symbol to learn | 13 |
+| 2026-11-11 | CTF vocabulary gets its own list, `CTF_WORDS`, separate from the everyday words; the readable score counts both | Isaac: "make another variable just for ctf words". It makes the CTF list easy to find and grow | 13 |
+| 2026-11-11 | The word search reads look-alike digits and symbols as letters (`f1@g`, `p@ssw0rd`, `h1dd3n`). Nothing new is reported as a flag | Isaac: flags and hints are written like `r0t_th1rteen` and `f1@g`. Isaac chose "read them as words" over reporting flag-looking text | 13 |
 
 ## 9. Plan change log
 
