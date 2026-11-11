@@ -16,6 +16,7 @@ USAGE = """\
 usage:   python flagscan.py <flag prefix> <file> [more files]
 example: python flagscan.py hkcert26 chall.png notes.txt
          python flagscan.py hkcert26 chall.png --profile full
+         python flagscan.py hkcert26 --text 'aGtjZXJ0MjZ7...'     scans text you paste, no file needed
          python flagscan.py --list        shows every check and next-move rule
 
 The flag prefix is the part of a flag before the braces: for hkcert26{...} type hkcert26."""
@@ -34,7 +35,7 @@ class _Parser(argparse.ArgumentParser):
         raise InputError(message)
 
 
-def check_input(prefix, files):
+def check_input(prefix, files, text=None):
     """Raise InputError unless there is a usable flag prefix and every file exists."""
     if prefix is None:
         raise InputError("nothing was given")
@@ -46,8 +47,10 @@ def check_input(prefix, files):
         raise InputError(f"the flag prefix is missing ({prefix} is a file, and the prefix comes first)")
     if not PREFIX.fullmatch(prefix):
         raise InputError(f"{prefix} can't be a flag prefix (use letters, digits, _ and - only)")
-    if not files:
+    if not files and text is None:
         raise InputError("no files were given")
+    if text is not None and not text.strip():
+        raise InputError("--text was given nothing to look at")
     folders = [path for path in files if os.path.isdir(path)]
     if folders:
         raise InputError("these are folders, not files: " + ", ".join(folders))
@@ -78,6 +81,7 @@ def main(argv=None):
     parser.add_argument("--demo", action="store_true")  # show one hand-made finding of each kind
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--profile", default="quick")
+    parser.add_argument("--text")
     parser.add_argument("prefix", nargs="?")
     parser.add_argument("files", nargs="*")
     try:
@@ -88,7 +92,7 @@ def main(argv=None):
         if args.list:
             list_checks()
             return 0
-        check_input(args.prefix, args.files)
+        check_input(args.prefix, args.files, args.text)
     except InputError as problem:
         print(f"error: {problem}\n\n{USAGE}", file=sys.stderr)
         return 2
@@ -116,6 +120,10 @@ def main(argv=None):
             reporter.file(target, demo_findings(target, args.prefix))
             continue
         for examined, findings in scan(target, context, checks, args.profile):
+            reporter.file(examined, findings)
+    if args.text is not None:
+        typed = Target(name="text you typed", data=args.text.encode("utf-8"))
+        for examined, findings in scan(typed, context, checks, args.profile):
             reporter.file(examined, findings)
     reporter.summary()
     return 0

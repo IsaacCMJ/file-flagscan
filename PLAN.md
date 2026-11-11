@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Phase 1 complete (Steps 1 to 8). Next: Isaac's end-of-phase check, then pick a phase · **Version:** v0.1 once Step 8 is merged · **Last updated:** 2026-11-11
+> **Status:** Phase 2 in progress: Step 9 done, Step 10 is next · **Version:** v0.1 · **Last updated:** 2026-11-11
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -215,11 +215,14 @@ The command takes files only for now. How pasted text gets in is decided at the 
 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
-| ☐ | 9. Single decoders | Decode one layer: base64, hex, binary, decimal... | Which encodings; how strict each one is | Each one-layer sample gives its flag |
+| ☑ | 9. Single decoders | Decode one layer: base64, hex, binary, decimal... | Which encodings; how strict each one is | Each one-layer sample gives its flag |
 | ☐ | 10. Decoder chains | Handle stacked layers (base64 of hex of...) | Longest chain; what counts as garbage; chains through the engine's queue, or a search inside one check | A 3-layer sample is solved and the output shows the path |
 | ☐ | 11. Brute decoders | Caesar/ROT13, ROT47, Atbash, reverse | Which ones; the rule that stops them multiplying | A ROT13 + base64 sample is solved. Random text gives no flag |
 | ☐ | 12. XOR | Single-byte keys; short repeating keys from the known flag start | How much proof before a key is trusted | XOR samples are solved. Noise samples give no fake flags |
 | ☐ | 13. Readable results | With no flag, show the most English-looking results | How to score; how many to show | Morse and ROT13-sentence samples show the right text first |
+
+- **Step 9 decided (2026-11-11, Claude's recommended choices while Isaac was away; change any of them):** pasted text gets in through a new option, `--text '...'`, which works with or without files. Encodings: base64 (normal and URL-safe, missing `=` padding accepted), base32, hex (also `0x41`, `41 42`, `41:42`), binary in groups of eight, decimal and octal character codes, URL percent-encoding, and morse. Every decoder is strict: it refuses input that isn't its kind, and nothing shorter than 8 characters is tried. The tool tries the whole text, each line, and each long unbroken word, because encoded text usually sits inside ordinary writing.
+  **Notes:** the decoders live in `toolkit/decoding.py`, one function each with `@decoder("name")` on it. The check is `decode` and runs on text only; the engine now skips a check for file types it doesn't declare, so one sequence list serves every file. This step decodes one layer; stacked layers are Step 10.
 
 ### Phase 3: File basics → v0.3
 
@@ -355,6 +358,9 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-11 | A check declares name, about, file types, speed and needs; `--list` shows the checks; checks receive a context (flag prefix, config) beside the Target | Claude's choice. The context keeps checks from reaching into the command line or config themselves | 6 |
 | 2026-11-11 | Profiles `quick` and `full`; limits of 3 levels deep and 200 things per file; a crashed or unknown check is a warning and the scan continues | Claude's choice. Two profiles are enough until slow checks exist; the limits are generous for CTF files and stop endless nesting | 7 |
 | 2026-11-11 | First five next-move rules: empty_file, flag_found, specific_first, no_repeats, not_too_many (limit 5) | Claude's choice. Each fixes something seen in real output or keeps the list short and ordered | 8 |
+| 2026-11-11 | Pasted text comes in through `--text` | Claude's choice. It keeps the command shape (prefix first) and needs no temporary file | 9 |
+| 2026-11-11 | First decoders: base64, base32, hex, binary, decimal/octal, URL, morse; all strict; whole text, lines and long words are each tried | Claude's choice. These cover most beginner challenges, and strictness keeps ordinary writing from decoding into nonsense | 9 |
+| 2026-11-11 | A check that declares file types is skipped for other types | Claude's choice. One default sequence can list every check without each file type needing its own list | 9 |
 
 ## 9. Plan change log
 
