@@ -67,6 +67,28 @@ class Strictness(unittest.TestCase):
         self.assertEqual(decode_with("url", b"100% sure"), [])
 
 
+class Chains(unittest.TestCase):
+    """Step 10: stacked layers are followed, shortest chain first, up to a limit."""
+
+    def test_chain_limit_decides_how_deep_it_goes(self):
+        eight = make_samples.layers(b"sample{eight_times}", 8)
+        self.assertEqual(decoding.search(eight, PATTERN, max_chain=6), [])
+        self.assertEqual(decoding.search(eight, PATTERN, max_chain=8), [("sample{eight_times}", ["base64"] * 8)])
+
+    def test_garbage_is_a_dead_end(self):
+        # this is valid base64, but it decodes to unreadable bytes, so nothing is built on top of it
+        rubbish = make_samples.layers(bytes(range(200, 256)) * 3, 1)
+        self.assertEqual(decoding.search(rubbish, PATTERN), [])
+
+    def test_same_flag_reached_two_ways_is_reported_once_with_the_shorter_way(self):
+        hits = decoding.search(b"sample{x}".hex().encode(), PATTERN)
+        self.assertEqual(hits, [("sample{x}", ["hex"])])
+
+    def test_ordinary_writing_makes_few_results(self):
+        # strict decoders refuse plain English, so the tree stays tiny
+        self.assertEqual(decoding.search(b"The quick brown fox jumps over the lazy dog", PATTERN), [])
+
+
 class Pieces(unittest.TestCase):
     def test_whole_text_lines_and_long_words_are_all_tried(self):
         text = b"first line here\nsecond aGVsbG8gd29ybGQh end\n"
