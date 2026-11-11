@@ -4,6 +4,7 @@ import os
 import re
 import sys
 
+from .advisor import RULES
 from .checks import load_checks
 from .config import ConfigError, load_config
 from .demo import demo_findings
@@ -15,7 +16,7 @@ USAGE = """\
 usage:   python flagscan.py <flag prefix> <file> [more files]
 example: python flagscan.py hkcert26 chall.png notes.txt
          python flagscan.py hkcert26 chall.png --profile full
-         python flagscan.py --list        shows every check the tool has
+         python flagscan.py --list        shows every check and next-move rule
 
 The flag prefix is the part of a flag before the braces: for hkcert26{...} type hkcert26."""
 
@@ -64,6 +65,11 @@ def list_checks():
         types = ", ".join(item.types) or "any file"
         needs = f"  (needs {', '.join(item.needs)})" if item.needs else ""
         print(f"  {name.ljust(width)}  {item.speed}  {types}  {item.about}{needs}")
+    width = max(len(item.name) for item in RULES)
+    print()
+    print(f"{len(RULES)} next-move rules, applied in this order:")
+    for item in RULES:
+        print(f"  {item.name.ljust(width)}  {item.about}")
 
 
 def main(argv=None):

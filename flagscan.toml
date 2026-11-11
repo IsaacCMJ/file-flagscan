@@ -14,6 +14,7 @@ full = ["file_type", "flag_search"]
 [limits]
 depth = 3        # how deep to follow data found inside data (a file in a zip in a file...)
 targets = 200    # the most things one file's scan may examine
+actions = 5      # the most next actions shown for one file
 
 # What you could do next, for each file type the tool recognises.
 # {file} is replaced by the name of the file being scanned.
