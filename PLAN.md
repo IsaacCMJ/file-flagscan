@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Phase 1, Step 1 (in progress) · **Version:** none yet · **Last updated:** 2026-11-10
+> **Status:** Phase 1: Step 1 done, Step 2 is next · **Version:** none yet · **Last updated:** 2026-11-10
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -128,7 +128,7 @@ GitHub's noreply address, set for this project only.
 
 ### Phase 1: Foundation (fixed order) → v0.1
 
-#### ◐ Step 1: Skeleton and command line
+#### ☑ Step 1: Skeleton and command line
 - **Goal:** `python flagscan.py <flag prefix> <file> [more files]` runs, shows the prefix it understood, and lists each file with its size.
 - **Decided (2026-11-10):** the command is `flagscan.py`. The flag format is typed as the prefix only (`hkcert26`). Wrong input gives an error plus the right way to type it, and nothing is scanned. Git: on GitHub, a branch and pull request per step.
 - **Claude builds:** the folder layout, the entry script, argument handling, a README stub, `git init`.
