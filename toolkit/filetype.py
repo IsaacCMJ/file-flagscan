@@ -14,6 +14,7 @@ SIGNATURES = [
     (0, b"PK\x03\x04", "zip", "ZIP archive"),
     (0, b"\x1f\x8b\x08", "gz", "gzip archive"),
     (0, b"BZh", "bz2", "bzip2 archive"),
+    (0, b"\xfd7zXZ\x00", "xz", "xz archive"),
     (0, b"7z\xbc\xaf\x27\x1c", "7z", "7-Zip archive"),
     (0, b"Rar!\x1a\x07", "rar", "RAR archive"),
     (257, b"ustar", "tar", "tar archive"),
@@ -28,7 +29,7 @@ SIGNATURES = [
 # The extensions people give each type. Used to notice a name that doesn't fit the content.
 EXTENSIONS = {
     "png": ("png",), "jpg": ("jpg", "jpeg", "jfif"), "gif": ("gif",), "bmp": ("bmp",), "pdf": ("pdf",),
-    "zip": ("zip", "docx", "xlsx", "pptx", "odt", "jar", "apk"), "gz": ("gz", "tgz"), "bz2": ("bz2",),
+    "zip": ("zip", "docx", "xlsx", "pptx", "odt", "jar", "apk"), "gz": ("gz", "tgz"), "bz2": ("bz2",), "xz": ("xz",),
     "7z": ("7z",), "rar": ("rar",), "tar": ("tar",), "elf": ("elf", "so", "o"), "exe": ("exe", "dll"),
     "sqlite": ("sqlite", "sqlite3", "db"), "wav": ("wav",), "mp3": ("mp3",), "pcap": ("pcap", "pcapng", "cap"),
     "text": ("txt", "md", "csv", "log", "json", "xml", "html", "py", "js", "c"),

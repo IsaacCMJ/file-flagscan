@@ -59,7 +59,8 @@ class AfterTheEnd(unittest.TestCase):
     def test_complete_files_get_no_warning(self):
         _, out, _ = run("sample", sample("whole.png"), sample("whole.jpg"), sample("bundle.zip"), sample("paper.pdf"))
         self.assertNotIn("[!]", out)
-        self.assertNotIn("[~]", out)
+        self.assertNotIn("extra data", out)
+        self.assertNotIn("found inside\n", out)   # the "X found inside" warning; a zip's own files are a different line
 
     def test_padding_after_the_end_is_ignored(self):
         with tempfile.TemporaryDirectory() as folder:

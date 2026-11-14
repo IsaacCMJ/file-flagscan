@@ -34,7 +34,7 @@ _INSIDE = re.compile(b"|".join(b"(" + pattern + b")" for pattern, _, _ in INSIDE
 
 # Inside these, signatures are either compressed away or belong to the archive's own members
 # (every file in a zip starts with PK), so the archives check is the one to open them.
-ARCHIVES = {"zip", "gz", "bz2", "7z", "rar", "tar"}
+ARCHIVES = {"zip", "gz", "bz2", "xz", "7z", "rar", "tar"}
 
 
 def png_end(data):
