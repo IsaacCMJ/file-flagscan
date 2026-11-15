@@ -35,6 +35,19 @@ def sequence_for(type_key, profile, config):
     return sequences.get(type_key, {}).get(profile, default[profile])
 
 
+def _each_once(findings):
+    """Two checks can reach the same flag or note (a PNG comment is also a string in the file).
+    Keep the first, which comes from the check listed earlier in the sequence."""
+    seen, kept = set(), []
+    for finding in findings:
+        if finding.kind in (Kind.FLAG, Kind.NOTE):
+            if (finding.kind, finding.message) in seen:
+                continue
+            seen.add((finding.kind, finding.message))
+        kept.append(finding)
+    return kept
+
+
 def run_checks(target, names, checks, context, type_key=None):
     """Run the named checks on one target, in order. A check that crashes becomes a warning.
 
@@ -56,7 +69,7 @@ def run_checks(target, names, checks, context, type_key=None):
             findings.append(Finding(Kind.WARNING, f"the check {name} crashed: {type(problem).__name__}: {problem}",
                                     check="engine"))
     target.checks_run = tuple(ran)   # the advisor uses this to drop advice the tool already carried out
-    return findings
+    return _each_once(findings)
 
 
 def scan(first, context, checks, profile="quick"):

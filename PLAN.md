@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Phase 3 complete (Steps 14 to 17). Next: Isaac's end-of-phase check, then pick a phase · **Version:** v0.3 once Step 17 is merged · **Last updated:** 2026-11-11
+> **Status:** Phase 4 in progress: Step 18 done, Step 19 is next · **Version:** v0.2 on main (Steps 14 to 18 wait on their branches) · **Last updated:** 2026-11-11
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -261,11 +261,14 @@ The command takes files only for now. How pasted text gets in is decided at the 
 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
-| ☐ | 18. Chunks | List chunks, read text chunks, verify checksums, spot data after the end | What to print and what to keep quiet | A text-chunk sample gives its flag. An edited chunk is reported |
+| ☑ | 18. Chunks | List chunks, read text chunks, verify checksums, spot data after the end | What to print and what to keep quiet | A text-chunk sample gives its flag. An edited chunk is reported |
 | ☐ | 19. Edited size | Recover the real width and height from the checksum; write a repaired copy | Where repaired files go | A cropped-height sample reports its real size |
 | ☐ | 20. Pixel bits as bytes | Read the lowest bit of each colour value (needs Pillow) | Which channels and orders | The LSB sample gives its flag. Without Pillow the check says "skipped" |
 | ☐ | 21. Bit planes as pictures | Save each bit plane as an image you can look at (needs Pillow) | Which planes; output folder | Text drawn into one plane is readable in the exported image |
 | ☐ | 22. Wider pixel scan | More bits and orders, zsteg-style | Build it, or wrap zsteg (wrapping needs Step 25) | A sample hidden in bit 2, BGR order is found |
+
+- **Step 18 decided (2026-11-11, by Isaac):** a PNG gets one summary line with its size and chunks (`16 x 16 pixels, chunks: IHDR, IDAT x3, IEND`), then only what is odd. Text chunks (tEXt, zTXt, iTXt) are shown as `text chunk <keyword>: <text>` and run through the decoder search. A chunk whose name PNG doesn't define gets a warning, and its contents are scanned as their own block.
+  **Notes:** a chunk whose checksum doesn't match is reported as edited by hand; on the IHDR chunk that means the width or height was probably changed, which Step 19 will recover. A PNG whose chunks can't be followed gets a `cut short or damaged` warning. A flag in a compressed text chunk (zTXt) is reported `via compressed text`, since the plain flag search can't see it. Claude made three additions: the `pngcheck` advice is dropped once the tool has walked the chunks; when two checks reach the same flag or note in one file (a PNG comment is also a readable string), it is shown once, from the check listed first in the sequence; and the decoder search is now one shared function, `decode_findings`, that any check can call for text it has dug out. Data after the end of a PNG was already covered in Step 16.
 
 ### Phase 5: JPEG and metadata → v0.5
 
@@ -425,6 +428,10 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-11 | Files inside files are followed 10 levels deep (was 3) | Isaac's choice. Nested-archive challenges often go deeper than 3 | 17 |
 | 2026-11-11 | No single file over 50 MB is unpacked | Isaac's choice. Protects against zip bombs while fitting almost any CTF file | 17 |
 | 2026-11-11 | A password-protected zip: names listed, advice given, nothing guessed | Isaac's choice. Guessing passwords is left for later, when files can be linked together | 17 |
+| 2026-11-11 | A PNG gets one summary line plus anything odd | Isaac's choice. A big image has hundreds of IDAT chunks, and listing them all buries what matters | 18 |
+| 2026-11-11 | Text chunks are shown and run through the decoders | Isaac's choice. A base64 or rot13 flag in a comment is one of the most common beginner tricks | 18 |
+| 2026-11-11 | A made-up chunk is warned about and its contents scanned | Isaac's choice. Viewers skip it, so it can carry a file or encoded text | 18 |
+| 2026-11-11 | The same flag or note reached by two checks is shown once per file | Isaac's choice. Claude's addition: the PNG comment check and the strings check both reach a comment | 18 |
 
 ## 9. Plan change log
 
