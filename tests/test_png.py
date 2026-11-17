@@ -1,8 +1,11 @@
-"""Tests for Phase 4: PNG. Step 18 covers the chunk walk."""
+"""Tests for Phase 4: PNG. Step 18 covers the chunk walk, Step 19 the edited size."""
+import struct
+import time
 import unittest
+from pathlib import Path
 
 import make_samples
-from tests.helpers import blocks, run, sample
+from tests.helpers import SAMPLES, blocks, run, sample
 from toolkit.checks import png_chunks
 
 
@@ -80,11 +83,54 @@ class InTheReport(unittest.TestCase):
     def test_edited_height(self):
         block = block_of("png_edited_height.png")
         self.assertIn("[!] the IHDR chunk's checksum is wrong: the width or height was probably edited", block)
-        self.assertIn("1. The picture's size was probably edited", block, "advice from what was seen comes first")
+        # since Step 19 the tool repairs it, so the "fix it by hand" advice is dropped
+        self.assertNotIn("The picture's size was probably edited", block)
 
     def test_damaged_png(self):
         self.assertIn("[!] the chunks can't be followed any further: the PNG is cut short or damaged",
                       block_of("picture.png"))
+
+
+class EditedSize(unittest.TestCase):
+    """Step 19: the real width or height is recovered from the IHDR checksum and a repaired copy saved."""
+
+    def check_repair(self, name, real, shown):
+        repaired_name = name.rsplit(".", 1)[0] + ".fixed_size.png"
+        saved = Path(SAMPLES) / repaired_name
+        saved.unlink(missing_ok=True)
+        _, out, _ = run("sample", sample(name))
+        report = blocks(out)
+        self.assertIn(f"[!] the checksum matches {real[0]} x {real[1]}, but the file says {shown[0]} x {shown[1]}",
+                      report[name])
+        self.assertIn(f"1. Open the repaired copy and look at the part that was hidden: {repaired_name}", report[name])
+        # the repaired copy is scanned as its own block, and now its checksum fits
+        self.assertIn(f"[*] {real[0]} x {real[1]} pixels", report[repaired_name])
+        self.assertNotIn("checksum is wrong", report[repaired_name])
+        # and it was written beside the original
+        self.assertEqual(struct.unpack(">II", saved.read_bytes()[16:24]), real)
+
+    def test_height(self):
+        self.check_repair("png_edited_height.png", (16, 32), (16, 16))
+
+    def test_width(self):
+        self.check_repair("png_edited_width.png", (24, 16), (12, 16))
+
+    def test_no_size_fits(self):
+        block = block_of("png_bad_checksum.png")
+        self.assertIn("[!] no width or height up to 10,000 fits the IHDR checksum", block)
+        self.assertIn("try larger heights by hand in a hex editor", block)
+        self.assertNotIn("[~]", block)
+
+    def test_a_healthy_png_is_left_alone(self):
+        from toolkit.checks import load_checks
+        from toolkit.model import Context, Target
+        findings = load_checks()["png_size"].run(Target("ok.png", make_samples.png_bytes()), Context("sample", {}))
+        self.assertEqual(findings, [])
+
+    def test_search_is_quick(self):
+        started = time.perf_counter()
+        block_of("png_bad_checksum.png")   # the worst case: every height and width tried, none fits
+        self.assertLess(time.perf_counter() - started, 3.0)
 
 
 class Advice(unittest.TestCase):

@@ -62,23 +62,26 @@ def flag_found(target, findings, context):
 
 
 # Advice the tool has made pointless by doing the work itself: the check that did it, and how
-# to recognise the advice (the command it tells you to run). Add a line when a new check
-# carries out something the per-type lists in flagscan.toml still suggest.
+# to recognise the advice (usually the command it tells you to run). Add a line when a new check
+# carries out something that other advice (the per-type lists in flagscan.toml, or another
+# check) still suggests.
 ALREADY_DONE_BY = {
     "strings": re.compile(r":\s*strings\b"),
     "png_chunks": re.compile(r":\s*pngcheck\b"),
     "archives": re.compile(r":\s*(unzip -l|tar -tf|tar -xf|gzip -dk|bzip2 -dk|xz -dk)\b"),
+    "png_size": re.compile(r"size was probably edited"),
 }
 
 
 @rule("already_done", "Advice is dropped once the tool has carried it out itself (such as running strings)")
 def already_done(target, findings, context):
-    done = [pattern for name, pattern in ALREADY_DONE_BY.items() if name in target.checks_run]
+    done = [(name, pattern) for name, pattern in ALREADY_DONE_BY.items() if name in target.checks_run]
     if not done:
         return findings
+    # a check's own advice is never dropped by its own entry: it knows what it did
     return [finding for finding in findings
-            if not (finding.kind is Kind.NEXT and finding.check == FALLBACK_CHECK
-                    and any(pattern.search(finding.message) for pattern in done))]
+            if not (finding.kind is Kind.NEXT
+                    and any(finding.check != name and pattern.search(finding.message) for name, pattern in done))]
 
 
 @rule("specific_first", "Advice a check gave because of what it saw goes above the general list for the file type")
