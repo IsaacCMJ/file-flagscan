@@ -433,6 +433,19 @@ def png_with_edited_height(real_height=32, shown_height=16):
     return bytes(png)
 
 
+def png_with_edited_width(real_width=24, shown_width=12):
+    png = bytearray(png_bytes(real_width, 16))
+    png[16:20] = struct.pack(">I", shown_width)
+    return bytes(png)
+
+
+def png_with_bad_checksum():
+    """A PNG whose IHDR checksum was overwritten, so no width or height can fit it."""
+    png = bytearray(png_bytes())
+    png[29:33] = b"\x12\x34\x56\x78"
+    return bytes(png)
+
+
 # Step 18: PNG chunks
 SAMPLES += [
     Sample("png_comment_base64.png", png_bytes(extra=text_chunk(b"Comment", base64.b64encode(b"sample{in_a_png_comment}"))),
@@ -452,6 +465,14 @@ SAMPLES += [
            "PNG image", [], "a chunk whose checksum no longer matches: it was edited after the file was made"),
     Sample("png_edited_height.png", png_with_edited_height(), "PNG image", [],
            "the height was lowered in IHDR and the checksum left alone, hiding the bottom of the picture"),
+]
+
+# Step 19: edited size
+SAMPLES += [
+    Sample("png_edited_width.png", png_with_edited_width(), "PNG image", [],
+           "the width was lowered instead of the height"),
+    Sample("png_bad_checksum.png", png_with_bad_checksum(), "PNG image", [],
+           "the IHDR checksum itself was overwritten, so no size fits it"),
 ]
 
 

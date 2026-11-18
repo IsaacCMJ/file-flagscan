@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Phase 4 in progress: Step 18 done, Step 19 is next · **Version:** v0.2 on main (Steps 14 to 18 wait on their branches) · **Last updated:** 2026-11-11
+> **Status:** Phase 4 in progress: Step 19 done, Step 20 is next · **Version:** v0.2 on main (Steps 14 to 19 wait on their branches) · **Last updated:** 2026-11-11
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -262,13 +262,16 @@ The command takes files only for now. How pasted text gets in is decided at the 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
 | ☑ | 18. Chunks | List chunks, read text chunks, verify checksums, spot data after the end | What to print and what to keep quiet | A text-chunk sample gives its flag. An edited chunk is reported |
-| ☐ | 19. Edited size | Recover the real width and height from the checksum; write a repaired copy | Where repaired files go | A cropped-height sample reports its real size |
+| ☑ | 19. Edited size | Recover the real width and height from the checksum; write a repaired copy | Where repaired files go | A cropped-height sample reports its real size |
 | ☐ | 20. Pixel bits as bytes | Read the lowest bit of each colour value (needs Pillow) | Which channels and orders | The LSB sample gives its flag. Without Pillow the check says "skipped" |
 | ☐ | 21. Bit planes as pictures | Save each bit plane as an image you can look at (needs Pillow) | Which planes; output folder | Text drawn into one plane is readable in the exported image |
 | ☐ | 22. Wider pixel scan | More bits and orders, zsteg-style | Build it, or wrap zsteg (wrapping needs Step 25) | A sample hidden in bit 2, BGR order is found |
 
 - **Step 18 decided (2026-11-11, by Isaac):** a PNG gets one summary line with its size and chunks (`16 x 16 pixels, chunks: IHDR, IDAT x3, IEND`), then only what is odd. Text chunks (tEXt, zTXt, iTXt) are shown as `text chunk <keyword>: <text>` and run through the decoder search. A chunk whose name PNG doesn't define gets a warning, and its contents are scanned as their own block.
   **Notes:** a chunk whose checksum doesn't match is reported as edited by hand; on the IHDR chunk that means the width or height was probably changed, which Step 19 will recover. A PNG whose chunks can't be followed gets a `cut short or damaged` warning. A flag in a compressed text chunk (zTXt) is reported `via compressed text`, since the plain flag search can't see it. Claude made three additions: the `pngcheck` advice is dropped once the tool has walked the chunks; when two checks reach the same flag or note in one file (a PNG comment is also a readable string), it is shown once, from the check listed first in the sequence; and the decoder search is now one shared function, `decode_findings`, that any check can call for text it has dug out. Data after the end of a PNG was already covered in Step 16.
+
+- **Step 19 decided (2026-11-11, by Isaac):** the repaired PNG is saved beside the original as `<name>.fixed_size.png`, the same way Step 14 saves a repaired header. The search tries every height up to 10,000 with the width kept, then every width up to 10,000 with the height kept. When no size fits the checksum, the tool only reports it.
+  **Notes:** the repaired copy is also scanned as its own block, so the chunk check confirms its checksum now fits. A PNG where both the width and the height were changed is not repaired; that would need millions of tries. When no size fits, the checksum itself was probably overwritten, and the tool suggests trying heights by hand (the height is the 4 bytes at offset 0x14). Step 18's "fix the size by hand" advice is dropped once the tool has repaired the file: the `already_done` rule now also drops advice from another check, not only the per-type list, and a check's own advice is never dropped by its own entry.
 
 ### Phase 5: JPEG and metadata → v0.5
 
@@ -432,6 +435,9 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-11 | Text chunks are shown and run through the decoders | Isaac's choice. A base64 or rot13 flag in a comment is one of the most common beginner tricks | 18 |
 | 2026-11-11 | A made-up chunk is warned about and its contents scanned | Isaac's choice. Viewers skip it, so it can carry a file or encoded text | 18 |
 | 2026-11-11 | The same flag or note reached by two checks is shown once per file | Isaac's choice. Claude's addition: the PNG comment check and the strings check both reach a comment | 18 |
+| 2026-11-11 | A repaired PNG is saved beside the original as `<name>.fixed_size.png` | Isaac's choice. Easy to find and open, and the same as Step 14's repaired headers | 19 |
+| 2026-11-11 | Heights then widths are tried, up to 10,000 each | Isaac's choice. The usual trick changes one number, and 20,000 checksums take milliseconds | 19 |
+| 2026-11-11 | When no size fits the checksum, the tool only reports it | Isaac's choice. A checksum that fits no size is a clue in itself | 19 |
 
 ## 9. Plan change log
 
