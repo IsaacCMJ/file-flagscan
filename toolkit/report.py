@@ -33,7 +33,7 @@ class TerminalReporter:
         if hasattr(self.out, "reconfigure"):
             self.out.reconfigure(errors="replace")  # a character the console can't show becomes "?", not a crash
         self.files = 0
-        self.flags = 0
+        self.flags = set()   # each different flag counts once, however many blocks show it
 
     def _say(self, text=""):
         print(text, file=self.out)
@@ -59,7 +59,7 @@ class TerminalReporter:
             if finding.kind is Kind.NEXT:
                 continue
             if finding.kind is Kind.FLAG:
-                self.flags += 1
+                self.flags.add(finding.message)
             self._say("  " + self._paint(finding.kind, f"{SYMBOLS[finding.kind]} {finding.message}"))
             source = _source(finding)
             if source:
@@ -71,6 +71,6 @@ class TerminalReporter:
                 self._say(f"      {number}. {action.message}")
 
     def summary(self):
-        flags = _plural(self.flags, "flag") if self.flags else "no flags"
+        flags = _plural(len(self.flags), "flag") if self.flags else "no flags"
         self._say()
         self._say(f"{_plural(self.files, 'file')} scanned, {flags}")

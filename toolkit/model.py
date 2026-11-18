@@ -20,6 +20,7 @@ class Target:
     origin: str = ""    # how we got to it; empty for a file you passed in
     depth: int = 0      # 0 for a file you passed in, 1 for something found inside it, and so on
     checks_run: tuple = ()   # filled in by the engine: the names of the checks that ran on it
+    skip_checks: tuple = ()  # checks that must not run on it, because whatever made it already did their work
 
 
 @dataclass

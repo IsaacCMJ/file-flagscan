@@ -12,9 +12,11 @@ import bz2
 import gzip
 import io
 import random
+import struct
 import sys
 import tarfile
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -276,6 +278,58 @@ SAMPLES += [
            "unknown data", [], "strings that mention CTF words are listed with their position"),
     Sample("strings_hint.dat", binary_with(base64.b64encode(b"the key is hidden in the second file")),
            "unknown data", [], "a base64 hint inside a binary", readable=["the key is hidden in the second file"]),
+]
+
+
+def _png_chunk(name, body):
+    return struct.pack(">I", len(body)) + name + body + struct.pack(">I", zlib.crc32(name + body))
+
+
+def png_bytes(width=16, height=16):
+    """A small but complete PNG: the 8 magic bytes, then the IHDR, IDAT and IEND chunks."""
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)       # 8 bits per colour, RGB
+    rows = b"".join(b"\x00" + bytes([40, 90, 160]) * width for _ in range(height))   # one plain colour
+    return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", header) + _png_chunk(b"IDAT", zlib.compress(rows)) + _png_chunk(b"IEND", b"")
+
+
+def jpeg_bytes():
+    """The skeleton of a JPEG: start marker, JFIF header, one table, the image data, and the FF D9 end marker."""
+    return (b"\xff\xd8" + b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+            + b"\xff\xdb\x00\x43\x00" + bytes([16]) * 64
+            + b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00" + bytes(range(128, 200))
+            + b"\xff\xd9")
+
+
+def pdf_bytes():
+    return b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n"
+
+
+def zip_bytes(members, compression=zipfile.ZIP_STORED):
+    """A zip holding the given {name: bytes}. Stored (not compressed) unless asked otherwise."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression) as archive:
+        for name, data in members.items():
+            archive.writestr(zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0)), data, compression)
+    return buffer.getvalue()
+
+
+# Step 16: files inside files, and data after a file's end
+SAMPLES += [
+    Sample("zip_after_png.png", png_bytes() + zip_bytes({"inside.txt": b"nothing to see"}), "PNG image", [],
+           "a zip stuck on after the end of a PNG"),
+    Sample("text_after_png.png", png_bytes() + b"sample{after_the_png_end}", "PNG image", ["sample{after_the_png_end}"],
+           "a flag written after the PNG's IEND chunk"),
+    Sample("hint_after_jpeg.jpg", jpeg_bytes() + base64.b64encode(b"the password is hidden in the other file"),
+           "JPEG image", [], "a base64 hint after the JPEG's end marker",
+           readable=["the password is hidden in the other file"]),
+    Sample("text_after_pdf.pdf", pdf_bytes() + b"appended later: sample{after_pdf_eof}\n", "PDF document",
+           ["sample{after_pdf_eof}"], "a flag after a PDF's %%EOF"),
+    Sample("text_after_zip.zip", zip_bytes({"a.txt": b"hello"}) + b"sample{after_the_zip_end}", "ZIP archive",
+           ["sample{after_the_zip_end}"], "a flag after a zip's end record"),
+    Sample("png_inside.dat", unreadable(300) + png_bytes() + unreadable(100), "unknown data", [],
+           "a whole PNG in the middle of other data"),
+    Sample("whole.png", png_bytes(), "PNG image", [], "a complete PNG with nothing added: no warning expected"),
+    Sample("whole.jpg", jpeg_bytes(), "JPEG image", [], "a complete JPEG with nothing added: no warning expected"),
 ]
 
 
