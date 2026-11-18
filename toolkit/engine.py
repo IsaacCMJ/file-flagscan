@@ -13,7 +13,7 @@ from .advisor import advise
 from .filetype import identify
 from .model import Finding, Kind
 
-DEFAULT_LIMITS = {"depth": 3, "targets": 200}
+DEFAULT_LIMITS = {"depth": 10, "targets": 200}
 
 
 class SequenceError(Exception):

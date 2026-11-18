@@ -11,6 +11,7 @@ import base64
 import bz2
 import gzip
 import io
+import lzma
 import random
 import struct
 import sys
@@ -47,6 +48,7 @@ class Sample:
     about: str = ""           # the trick this sample exists to test
     how: str = ""             # if set, the "via ..." the report must show for the flag
     readable: list = field(default_factory=list)   # the readable messages it must show, best first
+    inside: dict = field(default_factory=dict)     # {name of something found inside it: the flags that must show there}
 
 
 SAMPLES = [
@@ -315,8 +317,10 @@ def zip_bytes(members, compression=zipfile.ZIP_STORED):
 
 # Step 16: files inside files, and data after a file's end
 SAMPLES += [
-    Sample("zip_after_png.png", png_bytes() + zip_bytes({"inside.txt": b"nothing to see"}), "PNG image", [],
-           "a zip stuck on after the end of a PNG"),
+    Sample("zip_after_png.png", png_bytes() + zip_bytes({"inside.txt": b"well done: sample{zip_stuck_on_a_png} " * 4},
+                                                         zipfile.ZIP_DEFLATED), "PNG image", [],
+           "a compressed zip stuck on after the end of a PNG: the flag only shows once the zip is opened",
+           inside={"inside.txt": ["sample{zip_stuck_on_a_png}"]}),
     Sample("text_after_png.png", png_bytes() + b"sample{after_the_png_end}", "PNG image", ["sample{after_the_png_end}"],
            "a flag written after the PNG's IEND chunk"),
     Sample("hint_after_jpeg.jpg", jpeg_bytes() + base64.b64encode(b"the password is hidden in the other file"),
@@ -330,6 +334,74 @@ SAMPLES += [
            "a whole PNG in the middle of other data"),
     Sample("whole.png", png_bytes(), "PNG image", [], "a complete PNG with nothing added: no warning expected"),
     Sample("whole.jpg", jpeg_bytes(), "JPEG image", [], "a complete JPEG with nothing added: no warning expected"),
+]
+
+
+def squeezed(text):
+    """Text long and repetitive enough that compressing it really hides it from a plain search."""
+    return (text + b" ") * 4
+
+
+def tar_bytes(members):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+def lock_zip(data):
+    """Mark every file in a zip as password-protected, by setting the "encrypted" bit in its
+    two headers. Python can't make a truly encrypted zip, and the tool only reads the bit."""
+    data = bytearray(data)
+    for signature, flags_at in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+        start = data.find(signature)
+        while start != -1:
+            data[start + flags_at] |= 0x01
+            start = data.find(signature, start + 4)
+    return bytes(data)
+
+
+def nested_zip(depth, innermost):
+    """A zip in a zip in a zip..., `depth` zips deep, around one innermost text file."""
+    data, name = innermost, "core.txt"
+    for level in range(depth, 0, -1):
+        data, name = zip_bytes({name: data}, zipfile.ZIP_DEFLATED), f"layer{level}.zip"
+    return data
+
+
+_commented = io.BytesIO()
+with zipfile.ZipFile(_commented, "w") as _archive:
+    _archive.writestr(zipfile.ZipInfo("readme.txt", date_time=(2026, 1, 1, 0, 0, 0)), "see the comment")
+    _archive.comment = b"the password is hidden in the picture"
+
+# Step 17: archives
+SAMPLES += [
+    Sample("flag_in.zip", zip_bytes({"readme.txt": b"nothing here", "secret/flag.txt": squeezed(b"sample{inside_a_zip}")},
+                                    zipfile.ZIP_DEFLATED), "ZIP archive", [],
+           "a flag in a compressed file inside a zip", inside={"flag.txt": ["sample{inside_a_zip}"], "readme.txt": []}),
+    Sample("flag.txt.gz", gzip.compress(squeezed(b"sample{inside_gzip}"), mtime=0), "gzip archive", [],
+           "a gzip file: one compressed file, named by dropping .gz", inside={"flag.txt": ["sample{inside_gzip}"]}),
+    Sample("flag.txt.bz2", bz2.compress(squeezed(b"sample{inside_bzip2}")), "bzip2 archive", [],
+           "a bzip2 file", inside={"flag.txt": ["sample{inside_bzip2}"]}),
+    Sample("flag.txt.xz", lzma.compress(squeezed(b"sample{inside_xz}")), "xz archive", [],
+           "an xz file", inside={"flag.txt": ["sample{inside_xz}"]}),
+    Sample("flag_in.tar", tar_bytes({"notes/a.txt": b"nothing", "notes/b64.txt": base64.b64encode(b"sample{decoded_inside_a_tar}")}),
+           "tar archive", ["sample{decoded_inside_a_tar}"],
+           "a tar holds its files uncompressed, so the outer file's strings check already decodes this one; "
+           "the file inside reports it too", "base64", inside={"b64.txt": ["sample{decoded_inside_a_tar}"]}),
+    Sample("doll.tar.gz", gzip.compress(tar_bytes({"layer.zip": zip_bytes({"deep/flag.txt": squeezed(b"sample{zip_in_tar_in_gzip}")},
+                                                                         zipfile.ZIP_DEFLATED)}), mtime=0),
+           "gzip archive", [], "a zip in a tar in a gzip: three layers opened one after another",
+           inside={"doll.tar": [], "layer.zip": [], "flag.txt": ["sample{zip_in_tar_in_gzip}"]}),
+    Sample("locked.zip", lock_zip(zip_bytes({"flag.txt": b"you can't read this", "hint_is_in_the_name.txt": b"nor this"})),
+           "ZIP archive", [], "a password-protected zip: names are listed, nothing is opened or guessed"),
+    Sample("commented.zip", _commented.getvalue(), "ZIP archive", [], "a zip with a comment, a classic place for a hint",
+           inside={"readme.txt": []}),
+    Sample("five_deep.zip", nested_zip(5, squeezed(b"sample{five_zips_deep}")), "ZIP archive", [],
+           "five zips inside each other", inside={"core.txt": ["sample{five_zips_deep}"]}),
 ]
 
 

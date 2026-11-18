@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Phase 3 in progress: Step 16 done, Step 17 is next · **Version:** v0.2 · **Last updated:** 2026-11-11
+> **Status:** Phase 3 complete (Steps 14 to 17). Next: Isaac's end-of-phase check, then pick a phase · **Version:** v0.3 once Step 17 is merged · **Last updated:** 2026-11-11
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -243,7 +243,7 @@ The command takes files only for now. How pasted text gets in is decided at the 
 | ☑ | 14. File type, deeper | Call out wrong extensions; recognise and repair broken headers; more types | Repair broken headers or only report | A PNG named `.txt` gets a wrong-extension warning. A PNG with a damaged header is still recognised |
 | ☑ | 15. Strings | Pull out readable text (plain and UTF-16); send encoded-looking pieces to the decoders (better after Phase 2) | Shortest string kept; what "encoded-looking" means | A base64 flag inside a binary file is found |
 | ☑ | 16. Hidden files | Files inside files, and data after a file's end | Which signatures to trust; keep in memory or save to disk | A zip stuck on the end of a PNG gives its flag |
-| ☐ | 17. Archives | Open zip, gzip and tar in memory and scan what's inside | Depth and size limits; what to say about password-protected files | A zip in a tar in a gzip gives its flag |
+| ☑ | 17. Archives | Open zip, gzip and tar in memory and scan what's inside | Depth and size limits; what to say about password-protected files | A zip in a tar in a gzip gives its flag |
 
 - **Step 14 decided (2026-11-11, by Isaac):** a broken header is reported, repaired, and the repaired copy is saved beside the original as `<name>.repaired.png` or `.jpg`; the copy is also scanned as its own block. Twelve more file types are recognised: GIF, BMP, gzip, bzip2, 7-Zip, RAR, tar, Linux programs (ELF), Windows programs, WAV, MP3, network captures and SQLite, each with its own next actions in `flagscan.toml`. A wrong extension gets a `[!]` warning plus a next action to make a correctly named copy.
   **Notes:** this is the first step where the tool writes a file. Checks still never write: a check hands back the data with a file name (the new `save_as` on a Finding), and the command line does the saving and adds a `saved:` note. A broken PNG is recognised by `IHDR` at byte 12, a broken JPEG by `JFIF` or `Exif` at byte 6. Short signatures need a second piece of evidence, so text that starts with `BM` or `MZ` is still text. An extension the tool doesn't know (`.dat`, `.bin`) never triggers a warning. Saving overwrites an older repaired copy of the same name.
@@ -253,6 +253,9 @@ The command takes files only for now. How pasted text gets in is decided at the 
 
 - **Step 16 decided (2026-11-11, by Isaac):** inside a file, only distinctive signatures of 4 bytes or more count: PNG, JPEG, GIF, PDF, zip, gzip, 7-Zip, RAR, ELF and SQLite. A file that is found is reported and scanned in memory as its own block; nothing is saved to disk. Data after the end is looked for in PNG, JPEG, PDF and zip files.
   **Notes:** **the PDF check can give false alarms**, because a PDF that was edited and re-saved can carry harmless data after its last `%%EOF`. Isaac chose to include it knowing that, and it may be changed or dropped later; it is one line, `"pdf": pdf_end`, in `END_FINDERS` in `toolkit/checks/hidden_files.py`. A file found inside is cut from its signature to the end of the outer file, and is not searched for hidden files again, since the outer scan already covered those bytes; without that, one file with several signatures would be reported over and over. Archives (zip, gzip, tar and the rest) are not searched for signatures, because every member of a zip starts with one; opening them is Step 17. Padding of zero bytes after an end marker is ignored. At most 20 files inside are followed (`hidden` under `[limits]`). The summary now counts each different flag once, because the same flag can show in the outer file's block and in the hidden file's block. A PDF with ordinary pictures in it will report JPEGs inside, which is true but not suspicious.
+
+- **Step 17 decided (2026-11-11, by Isaac):** the tool opens zip, gzip, bzip2, xz and tar archives in memory; all five are built into Python. Files inside files are followed 10 levels deep (`depth` under `[limits]`). No single file larger than 50 MB is unpacked (`unpack_mb`). A password-protected zip has its file names listed and gets advice to look for the password elsewhere; nothing is guessed.
+  **Notes:** every file inside an archive goes back to the engine and gets every check, so a zip in a tar in a gzip is opened level by level, and a zip stuck on the end of a PNG (Step 16) now gives up its flag. 7-Zip and RAR are recognised but not opened; they need outside programs, so they wait for Phase 6. A zip's comment is shown as a note. A damaged archive is a warning, not a crash. A gzip, bzip2 or xz file holds one file, named by dropping the last extension (`flag.txt.gz` gives `flag.txt`; `x.tgz` gives `x.tar`). Advice to list or unpack an archive is dropped once the tool has done it. A tar holds its files uncompressed, so text in it can be reported twice: by the tar's own strings check and by the file inside. The cap on 200 items per scan still applies, so an archive with hundreds of files stops with a warning; raise `targets` for those.
 
 ### Phase 4: PNG → v0.4
 
@@ -418,6 +421,10 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-11 | A hidden file is reported and scanned in memory, not saved | Isaac's choice. A noisy file would otherwise leave many files in the folder | 16 |
 | 2026-11-11 | Data after the end is checked for PNG, JPEG, PDF and zip | Isaac's choice. Isaac wanted the wider coverage, with a note that the PDF check can give false alarms and may be changed later | 16 |
 | 2026-11-11 | The summary counts each different flag once | Isaac's choice. Claude's addition: the same flag now shows in two blocks when it sits in a hidden file | 16 |
+| 2026-11-11 | Archives opened: zip, gzip, bzip2, xz, tar | Isaac's choice. All built into Python; 7-Zip and RAR wait for the outside-tools phase | 17 |
+| 2026-11-11 | Files inside files are followed 10 levels deep (was 3) | Isaac's choice. Nested-archive challenges often go deeper than 3 | 17 |
+| 2026-11-11 | No single file over 50 MB is unpacked | Isaac's choice. Protects against zip bombs while fitting almost any CTF file | 17 |
+| 2026-11-11 | A password-protected zip: names listed, advice given, nothing guessed | Isaac's choice. Guessing passwords is left for later, when files can be linked together | 17 |
 
 ## 9. Plan change log
 
