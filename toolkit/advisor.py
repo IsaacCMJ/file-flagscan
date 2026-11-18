@@ -7,6 +7,7 @@ To add a rule: write a function below, put @rule("name", "what it does") on it, 
 Two kinds of advice reach the advisor: specific advice a check gave because of what it saw, and
 the fallback list for the file's type from flagscan.toml (those come from the file_type check).
 """
+import re
 from dataclasses import dataclass
 from typing import Callable
 
@@ -58,6 +59,24 @@ def flag_found(target, findings, context):
     what = flags[0] if len(flags) == 1 else f"the {len(flags)} flags, one at a time"
     advice = f"Submit {what}. If it is rejected it may be a decoy, so carry on with the steps below"
     return others + [Finding(Kind.NEXT, advice, check="advisor")] + actions
+
+
+# Advice the tool has made pointless by doing the work itself: the check that did it, and how
+# to recognise the advice (the command it tells you to run). Add a line when a new check
+# carries out something the per-type lists in flagscan.toml still suggest.
+ALREADY_DONE_BY = {
+    "strings": re.compile(r":\s*strings\b"),
+}
+
+
+@rule("already_done", "Advice is dropped once the tool has carried it out itself (such as running strings)")
+def already_done(target, findings, context):
+    done = [pattern for name, pattern in ALREADY_DONE_BY.items() if name in target.checks_run]
+    if not done:
+        return findings
+    return [finding for finding in findings
+            if not (finding.kind is Kind.NEXT and finding.check == FALLBACK_CHECK
+                    and any(pattern.search(finding.message) for pattern in done))]
 
 
 @rule("specific_first", "Advice a check gave because of what it saw goes above the general list for the file type")

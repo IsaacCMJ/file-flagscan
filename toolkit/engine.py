@@ -40,7 +40,7 @@ def run_checks(target, names, checks, context, type_key=None):
 
     A check that declares file types is skipped for any other type, so one list can serve every file.
     """
-    findings = []
+    findings, ran = [], []
     for name in names:
         if name not in checks:
             findings.append(Finding(Kind.WARNING, f"the config names a check that doesn't exist: {name}", check="engine"))
@@ -49,9 +49,11 @@ def run_checks(target, names, checks, context, type_key=None):
             continue
         try:
             findings.extend(checks[name].run(target, context))
+            ran.append(name)
         except Exception as problem:  # one broken check must not end the scan
             findings.append(Finding(Kind.WARNING, f"the check {name} crashed: {type(problem).__name__}: {problem}",
                                     check="engine"))
+    target.checks_run = tuple(ran)   # the advisor uses this to drop advice the tool already carried out
     return findings
 
 

@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Phase 3 in progress: Step 14 done, Step 15 is next · **Version:** v0.2 · **Last updated:** 2026-11-11
+> **Status:** Phase 3 in progress: Step 15 done, Step 16 is next · **Version:** v0.2 · **Last updated:** 2026-11-11
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -241,12 +241,15 @@ The command takes files only for now. How pasted text gets in is decided at the 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
 | ☑ | 14. File type, deeper | Call out wrong extensions; recognise and repair broken headers; more types | Repair broken headers or only report | A PNG named `.txt` gets a wrong-extension warning. A PNG with a damaged header is still recognised |
-| ☐ | 15. Strings | Pull out readable text (plain and UTF-16); send encoded-looking pieces to the decoders (better after Phase 2) | Shortest string kept; what "encoded-looking" means | A base64 flag inside a binary file is found |
+| ☑ | 15. Strings | Pull out readable text (plain and UTF-16); send encoded-looking pieces to the decoders (better after Phase 2) | Shortest string kept; what "encoded-looking" means | A base64 flag inside a binary file is found |
 | ☐ | 16. Hidden files | Files inside files, and data after a file's end | Which signatures to trust; keep in memory or save to disk | A zip stuck on the end of a PNG gives its flag |
 | ☐ | 17. Archives | Open zip, gzip and tar in memory and scan what's inside | Depth and size limits; what to say about password-protected files | A zip in a tar in a gzip gives its flag |
 
 - **Step 14 decided (2026-11-11, by Isaac):** a broken header is reported, repaired, and the repaired copy is saved beside the original as `<name>.repaired.png` or `.jpg`; the copy is also scanned as its own block. Twelve more file types are recognised: GIF, BMP, gzip, bzip2, 7-Zip, RAR, tar, Linux programs (ELF), Windows programs, WAV, MP3, network captures and SQLite, each with its own next actions in `flagscan.toml`. A wrong extension gets a `[!]` warning plus a next action to make a correctly named copy.
   **Notes:** this is the first step where the tool writes a file. Checks still never write: a check hands back the data with a file name (the new `save_as` on a Finding), and the command line does the saving and adds a `saved:` note. A broken PNG is recognised by `IHDR` at byte 12, a broken JPEG by `JFIF` or `Exif` at byte 6. Short signatures need a second piece of evidence, so text that starts with `BM` or `MZ` is still text. An extension the tool doesn't know (`.dat`, `.bin`) never triggers a warning. Saving overwrites an older repaired copy of the same name.
+
+- **Step 15 decided (2026-11-11, by Isaac):** a string is a run of 6 or more readable characters, plain or UTF-16. Every string goes through the full decoder search (Caesar and XOR included). The report shows a count line, then up to 8 strings that mention a CTF word (flag, password, passphrase, secret, hidden, hint, clue, or `key` as a word of its own), each with its position. The advice to run `strings` is dropped once the tool has done it, by a new next-move rule, `already_done`.
+  **Notes:** sending every string through the decoders is slow: 3 to 15 milliseconds per string, so about 40 seconds for 2,000 strings. Claude added a limit for that reason: `strings` under `[limits]` in `flagscan.toml`, 500 by default, with a `[!]` warning when a file has more. A flag stored as UTF-16 is reported `via utf-16`. A decoded piece that is part of a flag already found is not also listed as a readable message. The check skips text files, which the `decode` check handles. `already_done` is the rule left unbuilt in Step 8; its table `ALREADY_DONE_BY` in `toolkit/advisor.py` gets a line whenever a new check carries out something the per-type advice still suggests. The engine now records which checks ran on each target so the rule can tell.
 
 ### Phase 4: PNG → v0.4
 
@@ -273,22 +276,25 @@ The command takes files only for now. How pasted text gets in is decided at the 
 | ☐ | 26. steghide | Try an empty passphrase, then candidates found earlier in the same scan (needs Step 25) | Where candidates come from; a passphrase option | The steghide sample gives its flag. Without steghide: "skipped" |
 | ☐ | 27. PNG tools | Wrap the ones you want: zsteg, pngcheck, exiftool, binwalk (needs Step 25) | Which tools; when both a built check and a wrapped tool exist, which runs | Each wrapped tool's results show up as findings |
 | ☐ | 28. Disk images | Sleuth Kit: partitions, file list, export files (deleted too), scan each (needs Step 25) | Count and size limits; which filesystems to test | A disk image with a deleted file gives its flag |
+| ☐ | 29. Network captures | Wireshark's command-line tool, tshark: rebuild each conversation in a pcap or pcapng, pull out the files that were transferred, and scan each (needs Step 25) | Which kinds of traffic to rebuild first (web, FTP, plain TCP); count and size limits | A capture where a file was sent over the network gives the flag inside that file. A flag split across packets is found. Without tshark: "skipped" |
 
-Samples that need an outside tool to create (a steghide JPEG, a disk image) are made once and stored.
+Samples that need an outside tool to create (a steghide JPEG, a disk image, a network capture) are made once and stored.
+
+Network captures are already recognised (Step 14), and the flag search and strings checks already run on a capture's raw bytes, so a flag sent as plain text is found today. Step 29 is for what that misses: flags split across packets, files sent over the network, and compressed traffic.
 
 ### Phase 7: Converters → v0.7
 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
-| ☐ | 29. Images to PDF | The original idea, plus changing image format (needs Pillow) | How converters are called, since the main command is flag prefix + files; page order rule; what happens to transparency | 3 images become one PDF with page2 before page10 |
-| ☐ | 30. Dumps to files | Hex dump or base64 text to a real file; show text in every encoding | Which dump formats to accept | A pasted hex dump rebuilds the original file byte for byte |
+| ☐ | 30. Images to PDF | The original idea, plus changing image format (needs Pillow) | How converters are called, since the main command is flag prefix + files; page order rule; what happens to transparency | 3 images become one PDF with page2 before page10 |
+| ☐ | 31. Dumps to files | Hex dump or base64 text to a real file; show text in every encoding | Which dump formats to accept | A pasted hex dump rebuilds the original file byte for byte |
 
 ### Phase 8: Output and comfort → v1.0
 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
-| ☐ | 31. Save and export | An option that saves extracted files; a JSON report | Folder layout; what the report holds | The option produces the files. The JSON lists every finding |
-| ☐ | 32. Ease of use | No-argument mode (paste or drag a file in); install as a `flagscan` command | What the no-argument mode asks | `flagscan hkcert26 file.png` works from any folder |
+| ☐ | 32. Save and export | An option that saves extracted files; a JSON report | Folder layout; what the report holds | The option produces the files. The JSON lists every finding |
+| ☐ | 33. Ease of use | No-argument mode (paste or drag a file in); install as a `flagscan` command | What the no-argument mode asks | `flagscan hkcert26 file.png` works from any folder |
 
 ## 6. Upgrade recipes
 
@@ -346,6 +352,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 - Decoding: an encoded word inside a decoded sentence ("the key is aGVsbG8...") is only caught at the first level
 - A next-move rule for readable messages: when a decoded message mentions a password or key, suggest trying it on the other files (a first small piece of linking files together)
 - Report text that looks like the inside of a flag (symbol-words joined by underscores, such as `r0t_th1rteen`) as a possible flag when the prefix and braces are missing. Offered in Step 13; Isaac chose not to for now
+- Strings: a faster decoder search for binaries with thousands of strings (most of the time goes on XOR tries after rotations, which Isaac allowed in Step 12)
 
 ## 8. Decision log
 
@@ -398,6 +405,12 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-11 | Twelve more file types, each with its own next actions | Isaac's choice. The CTF basics; more are added as they come up | 14 |
 | 2026-11-11 | A wrong extension gets a warning plus advice to make a correctly named copy | Isaac's choice. The mismatch is often the clue itself | 14 |
 | 2026-11-11 | Checks hand back data to save; only the command line writes files | Isaac's choice. Keeps the rule that checks never write, while still saving the repaired copy | 14 |
+| 2026-11-11 | A string is 6 or more readable characters, plain or UTF-16 | Isaac's choice. Random bytes rarely form 6 readable characters in a row, so most junk stays out | 15 |
+| 2026-11-11 | Every string goes through the full decoder search | Isaac's choice. Isaac's call over 'encoded-looking only': it also catches a rot13 or XOR string inside a binary, at a cost in speed | 15 |
+| 2026-11-11 | The report shows a count plus up to 8 strings that mention a CTF word | Isaac's choice. A real binary can hold thousands of strings | 15 |
+| 2026-11-11 | Advice the tool has already carried out is dropped (the `already_done` rule) | Isaac's choice. The to-do list should only hold things still worth doing | 15 |
+| 2026-11-11 | At most 500 strings per file are decoded, adjustable in the config | Isaac's choice. Claude's addition: without a limit a large program takes minutes | 15 |
+| 2026-11-11 | Network captures get their own step in Phase 6, by wrapping Wireshark's tshark | Isaac: "add wireshark into the phase 6". Understanding traffic is a big job that Wireshark already does well, so the tool wraps it once the adapter exists | 29 |
 
 ## 9. Plan change log
 
@@ -407,6 +420,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-10 | Isaac's design input. The command is now flag format + files, with one report per file. File type and next actions moved into Phase 1 as the new Step 3, so Phase 1 has 7 steps and every later step moved up one number. The old "real file type" step became "File type, deeper" (Step 13). Linking files together went to the Backlog as the long-term goal |
 | 2026-11-10 | The Record beat changed: each step now ends with a pull request on GitHub that Isaac merges, in place of a local commit |
 | 2026-11-11 | New Step 8, "Next-move advisor", added at the end of Phase 1 at Isaac's request. Every later step moved up one number (the tool adapter is now Step 25). Step 3 is unchanged: its per-type list becomes the fallback |
+| 2026-11-11 | New Step 29, "Network captures" (Wireshark / tshark), added to the end of Phase 6 at Isaac's request. The steps of Phases 7 and 8 moved up one number (Images to PDF is now Step 30) |
 
 ## 10. Where the old build did each thing
 

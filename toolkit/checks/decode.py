@@ -35,8 +35,8 @@ def decode(target, context):
     messages_seen = set()
     for _, text, steps, where in sorted(readable, key=lambda item: -item[0]):
         message = _preview(text)
-        if message in messages_seen:
-            continue
+        if message in messages_seen or any(message in flag for flag in flags_seen):
+            continue   # shown already, or just a piece of a flag that was found
         messages_seen.add(message)
         findings.append(Finding(Kind.NOTE, "readable: " + message, check="decode", where=where, how=" -> ".join(steps)))
         if len(messages_seen) >= limits.get("readable", DEFAULT_READABLE):
