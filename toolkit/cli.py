@@ -75,6 +75,25 @@ def list_checks():
         print(f"  {item.name.ljust(width)}  {item.about}")
 
 
+def save_found_files(findings, folder):
+    """Write to disk whatever the checks marked as worth saving, beside the file being scanned.
+
+    Checks never write files themselves. A check hands back the data with a file name (save_as),
+    and this is the one place that does the writing. Each save is added to the findings as a note.
+    """
+    for finding in list(findings):
+        if not finding.save_as or finding.data is None:
+            continue
+        destination = os.path.join(folder, os.path.basename(finding.save_as))
+        try:
+            with open(destination, "wb") as handle:
+                handle.write(finding.data.data)
+            findings.append(Finding(Kind.NOTE, f"saved: {destination}", check="save"))
+        except OSError as problem:
+            findings.append(Finding(Kind.WARNING, f"could not save {destination}: {problem.strerror}", check="save"))
+    return findings
+
+
 def main(argv=None):
     parser = _Parser(prog="flagscan.py", add_help=False)
     parser.add_argument("-h", "--help", action="store_true")
@@ -120,10 +139,10 @@ def main(argv=None):
             reporter.file(target, demo_findings(target, args.prefix))
             continue
         for examined, findings in scan(target, context, checks, args.profile):
-            reporter.file(examined, findings)
+            reporter.file(examined, save_found_files(findings, os.path.dirname(path)))
     if args.text is not None:
         typed = Target(name="text you typed", data=args.text.encode("utf-8"))
         for examined, findings in scan(typed, context, checks, args.profile):
-            reporter.file(examined, findings)
+            reporter.file(examined, save_found_files(findings, ""))
     reporter.summary()
     return 0

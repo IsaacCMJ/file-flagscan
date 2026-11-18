@@ -8,8 +8,8 @@
 # A type without its own lists uses the default ones.
 [sequence.default]
 # A check that only suits some file types (--list shows which) is skipped for the others.
-quick = ["file_type", "flag_search", "decode", "xor_file"]
-full = ["file_type", "flag_search", "decode", "xor_file"]
+quick = ["file_type", "wrong_extension", "broken_header", "flag_search", "decode", "xor_file"]
+full = ["file_type", "wrong_extension", "broken_header", "flag_search", "decode", "xor_file"]
 
 # What stops a scan from running forever.
 [limits]
@@ -45,6 +45,60 @@ pdf = [
 text = [
     'Read it: look for anything that seems encoded (base64, hex, binary)',
     'Try likely encodings: paste the text into CyberChef and use Magic',
+]
+gif = [
+    'Look at every frame: a GIF can hide a frame that flashes by too fast to see',
+    'Read the metadata and comments: exiftool {file}',
+    'Look for files hidden inside: binwalk {file}',
+]
+bmp = [
+    'Check the pixel bits for hidden data: zsteg -a {file}',
+    'Try steghide with an empty passphrase: steghide extract -sf {file} -p ""',
+]
+gz = [
+    'Unpack it: gzip -dk {file}',
+]
+bz2 = [
+    'Unpack it: bzip2 -dk {file}',
+]
+7z = [
+    'List what is inside: 7z l {file}',
+    'Unpack it: 7z x {file}',
+]
+rar = [
+    'List what is inside: unrar l {file}',
+    'Unpack it: unrar x {file}',
+]
+tar = [
+    'List what is inside: tar -tf {file}',
+    'Unpack it: tar -xf {file}',
+]
+elf = [
+    'Pull out readable text: strings {file}',
+    'Run it in a safe place (a virtual machine) and watch what it asks for',
+    'Open it in a decompiler such as Ghidra to read its logic',
+]
+exe = [
+    'Pull out readable text: strings {file}',
+    'Open it in a decompiler such as Ghidra to read its logic',
+]
+wav = [
+    'Look at the spectrogram in Audacity or Sonic Visualiser: text is often drawn there',
+    'Listen for morse code or modem-like tones',
+    'Try steghide with an empty passphrase: steghide extract -sf {file} -p ""',
+]
+mp3 = [
+    'Read the tags: exiftool {file}',
+    'Look at the spectrogram in Audacity or Sonic Visualiser',
+]
+pcap = [
+    'Open it in Wireshark and use Follow > TCP Stream on the conversations',
+    'Export any files that were transferred: File > Export Objects > HTTP',
+    'Pull out readable text: strings {file}',
+]
+sqlite = [
+    'List the tables: sqlite3 {file} .tables',
+    'Dump everything: sqlite3 {file} .dump',
 ]
 unknown = [
     'Pull out readable text: strings {file}',

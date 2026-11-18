@@ -37,3 +37,4 @@ class Finding:
     where: str = ""                # the place in the file, e.g. "text chunk 'Comment'"
     how: str = ""                  # the steps that led there, e.g. "base64"
     data: Target | None = None     # for Kind.DATA: the new thing to examine
+    save_as: str = ""              # for Kind.DATA: a file name, if the new thing is worth saving to disk

@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Phase 2 complete (Steps 9 to 13). Next: Isaac's end-of-phase check, then Phase 3 · **Version:** v0.2 once Step 13 is merged · **Last updated:** 2026-11-11
+> **Status:** Phase 3 in progress: Step 14 done, Step 15 is next · **Version:** v0.2 · **Last updated:** 2026-11-11
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -240,10 +240,13 @@ The command takes files only for now. How pasted text gets in is decided at the 
 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
-| ☐ | 14. File type, deeper | Call out wrong extensions; recognise and repair broken headers; more types | Repair broken headers or only report | A PNG named `.txt` gets a wrong-extension warning. A PNG with a damaged header is still recognised |
+| ☑ | 14. File type, deeper | Call out wrong extensions; recognise and repair broken headers; more types | Repair broken headers or only report | A PNG named `.txt` gets a wrong-extension warning. A PNG with a damaged header is still recognised |
 | ☐ | 15. Strings | Pull out readable text (plain and UTF-16); send encoded-looking pieces to the decoders (better after Phase 2) | Shortest string kept; what "encoded-looking" means | A base64 flag inside a binary file is found |
 | ☐ | 16. Hidden files | Files inside files, and data after a file's end | Which signatures to trust; keep in memory or save to disk | A zip stuck on the end of a PNG gives its flag |
 | ☐ | 17. Archives | Open zip, gzip and tar in memory and scan what's inside | Depth and size limits; what to say about password-protected files | A zip in a tar in a gzip gives its flag |
+
+- **Step 14 decided (2026-11-11, by Isaac):** a broken header is reported, repaired, and the repaired copy is saved beside the original as `<name>.repaired.png` or `.jpg`; the copy is also scanned as its own block. Twelve more file types are recognised: GIF, BMP, gzip, bzip2, 7-Zip, RAR, tar, Linux programs (ELF), Windows programs, WAV, MP3, network captures and SQLite, each with its own next actions in `flagscan.toml`. A wrong extension gets a `[!]` warning plus a next action to make a correctly named copy.
+  **Notes:** this is the first step where the tool writes a file. Checks still never write: a check hands back the data with a file name (the new `save_as` on a Finding), and the command line does the saving and adds a `saved:` note. A broken PNG is recognised by `IHDR` at byte 12, a broken JPEG by `JFIF` or `Exif` at byte 6. Short signatures need a second piece of evidence, so text that starts with `BM` or `MZ` is still text. An extension the tool doesn't know (`.dat`, `.bin`) never triggers a warning. Saving overwrites an older repaired copy of the same name.
 
 ### Phase 4: PNG → v0.4
 
@@ -391,6 +394,10 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-11 | Readable results appear as `[*]` notes starting with `readable:` | Isaac's choice. No new symbol to learn | 13 |
 | 2026-11-11 | CTF vocabulary gets its own list, `CTF_WORDS`, separate from the everyday words; the readable score counts both | Isaac: "make another variable just for ctf words". It makes the CTF list easy to find and grow | 13 |
 | 2026-11-11 | The word search reads look-alike digits and symbols as letters (`f1@g`, `p@ssw0rd`, `h1dd3n`). Nothing new is reported as a flag | Isaac: flags and hints are written like `r0t_th1rteen` and `f1@g`. Isaac chose "read them as words" over reporting flag-looking text | 13 |
+| 2026-11-11 | A broken header is reported, repaired, saved beside the original and scanned | Isaac's choice. Isaac wants the repaired file on disk so it can be opened straight away | 14 |
+| 2026-11-11 | Twelve more file types, each with its own next actions | Isaac's choice. The CTF basics; more are added as they come up | 14 |
+| 2026-11-11 | A wrong extension gets a warning plus advice to make a correctly named copy | Isaac's choice. The mismatch is often the clue itself | 14 |
+| 2026-11-11 | Checks hand back data to save; only the command line writes files | Isaac's choice. Keeps the rule that checks never write, while still saving the repaired copy | 14 |
 
 ## 9. Plan change log
 

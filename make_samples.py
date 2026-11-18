@@ -8,9 +8,12 @@ The tests read the same list, so a sample and its expected result can't drift ap
 All sample flags use the prefix "sample".
 """
 import base64
+import bz2
+import gzip
 import io
 import random
 import sys
+import tarfile
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -203,6 +206,44 @@ SAMPLES += [
     Sample("leet_hint.txt", base64.b64encode(b"th3 p@ssw0rd 1s h1dd3n 1ns1d3 th3 f1l3") + b"\n", "text", [],
            "a hint written with digits and symbols for letters (0 for o, 1 for i or l, @ for a)",
            readable=["th3 p@ssw0rd 1s h1dd3n 1ns1d3 th3 f1l3"]),
+]
+
+
+def _tar_bytes():
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        info = tarfile.TarInfo("hello.txt")
+        info.size = 5
+        archive.addfile(info, io.BytesIO(b"hello"))
+    return buffer.getvalue()
+
+
+# the start of a real PNG: the 8 magic bytes, then the IHDR chunk (length, name, 13 bytes of size info, checksum)
+PNG_START = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + b"\x00\x00\x00\x10\x00\x00\x00\x10\x08\x02\x00\x00\x00" + b"\x90\x91\x68\x36"
+JPEG_START = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00"
+
+# Step 14: more file types, wrong extensions, broken headers
+SAMPLES += [
+    Sample("anim.gif", b"GIF89a" + noise(200), "GIF image", [], "GIF signature"),
+    Sample("bitmap.bmp", b"BM" + (150).to_bytes(4, "little") + bytes(4) + noise(140), "BMP image", [], "BMP signature"),
+    Sample("notes.gz", gzip.compress(b"hello", mtime=0), "gzip archive", [], "gzip signature"),
+    Sample("notes.bz2", bz2.compress(b"hello"), "bzip2 archive", [], "bzip2 signature"),
+    Sample("pack.7z", b"7z\xbc\xaf\x27\x1c" + noise(200), "7-Zip archive", [], "7-Zip signature"),
+    Sample("pack.rar", b"Rar!\x1a\x07\x00" + noise(200), "RAR archive", [], "RAR signature"),
+    Sample("pack.tar", _tar_bytes(), "tar archive", [], "tar: its signature sits at byte 257, not at the start"),
+    Sample("program.elf", b"\x7fELF" + noise(200), "Linux program (ELF)", [], "ELF signature"),
+    Sample("program.exe", b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\x00\x00" + noise(200),
+           "Windows program", [], "a Windows program: MZ at the start plus PE where its header says"),
+    Sample("sound.wav", b"RIFF" + (236).to_bytes(4, "little") + b"WAVE" + noise(200), "WAV audio", [], "WAV signature"),
+    Sample("song.mp3", b"ID3\x03\x00" + noise(200), "MP3 audio", [], "MP3 with an ID3 tag"),
+    Sample("capture.pcap", b"\xd4\xc3\xb2\xa1" + noise(200), "network capture (pcap)", [], "pcap signature"),
+    Sample("data.sqlite", b"SQLite format 3\x00" + noise(200), "SQLite database", [], "SQLite signature"),
+    Sample("text_named.png", b"this is only text, whatever the name says\n", "text", [],
+           "text with a .png name: a wrong extension the other way round"),
+    Sample("broken_header.png", b"\x00\x00\x00\x00" + PNG_START[4:] + noise(200), "unknown data", [],
+           "a PNG whose first 4 bytes were zeroed: IHDR at byte 12 still gives it away"),
+    Sample("broken_header.jpg", b"\x00\x00\x00\x00" + JPEG_START[4:] + noise(200), "unknown data", [],
+           "a JPEG whose first 4 bytes were zeroed: JFIF at byte 6 still gives it away"),
 ]
 
 
