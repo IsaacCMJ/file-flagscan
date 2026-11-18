@@ -25,7 +25,7 @@ class WrongExtension(unittest.TestCase):
         self.assertIn("[!] named .png but the content is: text", out)
 
     def test_a_fitting_name_gets_no_warning(self):
-        _, out, _ = run("sample", sample("picture.png"), sample("photo.jpg"), sample("notes.gz"), sample("plain_flag.txt"))
+        _, out, _ = run("sample", sample("whole.png"), sample("photo.jpg"), sample("notes.gz"), sample("plain_flag.txt"))
         self.assertNotIn("[!]", out)
 
     def test_an_extension_the_tool_doesnt_know_says_nothing(self):

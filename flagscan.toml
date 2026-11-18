@@ -8,8 +8,8 @@
 # A type without its own lists uses the default ones.
 [sequence.default]
 # A check that only suits some file types (--list shows which) is skipped for the others.
-quick = ["file_type", "wrong_extension", "broken_header", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives"]
-full = ["file_type", "wrong_extension", "broken_header", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives"]
+quick = ["file_type", "wrong_extension", "broken_header", "png_chunks", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives"]
+full = ["file_type", "wrong_extension", "broken_header", "png_chunks", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives"]
 
 # What stops a scan from running forever.
 [limits]

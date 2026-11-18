@@ -66,6 +66,7 @@ def flag_found(target, findings, context):
 # carries out something the per-type lists in flagscan.toml still suggest.
 ALREADY_DONE_BY = {
     "strings": re.compile(r":\s*strings\b"),
+    "png_chunks": re.compile(r":\s*pngcheck\b"),
     "archives": re.compile(r":\s*(unzip -l|tar -tf|tar -xf|gzip -dk|bzip2 -dk|xz -dk)\b"),
 }
 

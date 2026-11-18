@@ -15,20 +15,25 @@ def _preview(data, limit=100):
     return line if len(line) <= limit else line[:limit] + "..."
 
 
-@check("decode", about="Decodes encoded text (base64, hex, caesar, xor...): finds flags and readable messages",
-       types=("text",))
-def decode(target, context):
+def decode_findings(data, context, check_name, where_is=None):
+    """Run the decoder search over a piece of text and return what it found as Findings:
+    a flag for every flag reached, then the decoded results that read most like language.
+
+    Other checks call this for text they have dug out (a PNG comment, for example).
+    `where_is` turns the search's own "line 2" into something more useful to the reader.
+    """
     pattern = flag_pattern(context.prefix)
     starts = known_starts(context.prefix)
     limits = context.config.get("limits", {})
     max_chain = limits.get("chain", DEFAULT_CHAIN)
+    where_is = where_is or (lambda where: where)
     findings, flags_seen, readable = [], set(), []
-    for where, piece in pieces(target.data):
+    for where, piece in pieces(data):
         found_here = []
         for flag, steps in search(piece, pattern, max_chain, starts, found_here):
             if flag not in flags_seen:
                 flags_seen.add(flag)
-                findings.append(Finding(Kind.FLAG, flag, check="decode", where=where, how=" -> ".join(steps)))
+                findings.append(Finding(Kind.FLAG, flag, check=check_name, where=where_is(where), how=" -> ".join(steps)))
         readable.extend((score - CHAIN_PENALTY * len(steps), text, steps, where) for score, text, steps in found_here)
 
     # the decoded results that read most like language, best first, each message once
@@ -38,7 +43,14 @@ def decode(target, context):
         if message in messages_seen or any(message in flag for flag in flags_seen):
             continue   # shown already, or just a piece of a flag that was found
         messages_seen.add(message)
-        findings.append(Finding(Kind.NOTE, "readable: " + message, check="decode", where=where, how=" -> ".join(steps)))
+        findings.append(Finding(Kind.NOTE, "readable: " + message, check=check_name, where=where_is(where),
+                                how=" -> ".join(steps)))
         if len(messages_seen) >= limits.get("readable", DEFAULT_READABLE):
             break
     return findings
+
+
+@check("decode", about="Decodes encoded text (base64, hex, caesar, xor...): finds flags and readable messages",
+       types=("text",))
+def decode(target, context):
+    return decode_findings(target.data, context, "decode")

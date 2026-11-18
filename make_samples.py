@@ -287,11 +287,13 @@ def _png_chunk(name, body):
     return struct.pack(">I", len(body)) + name + body + struct.pack(">I", zlib.crc32(name + body))
 
 
-def png_bytes(width=16, height=16):
-    """A small but complete PNG: the 8 magic bytes, then the IHDR, IDAT and IEND chunks."""
+def png_bytes(width=16, height=16, extra=b""):
+    """A small but complete PNG: the 8 magic bytes, then the IHDR, IDAT and IEND chunks.
+    `extra` is any further chunks (made with _png_chunk) to put between IHDR and IDAT."""
     header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)       # 8 bits per colour, RGB
     rows = b"".join(b"\x00" + bytes([40, 90, 160]) * width for _ in range(height))   # one plain colour
-    return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", header) + _png_chunk(b"IDAT", zlib.compress(rows)) + _png_chunk(b"IEND", b"")
+    return (b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", header) + extra
+            + _png_chunk(b"IDAT", zlib.compress(rows)) + _png_chunk(b"IEND", b""))
 
 
 def jpeg_bytes():
@@ -402,6 +404,54 @@ SAMPLES += [
            inside={"readme.txt": []}),
     Sample("five_deep.zip", nested_zip(5, squeezed(b"sample{five_zips_deep}")), "ZIP archive", [],
            "five zips inside each other", inside={"core.txt": ["sample{five_zips_deep}"]}),
+]
+
+
+def text_chunk(keyword, text):
+    """A tEXt chunk: a keyword, a zero byte, then the text. Viewers never show it."""
+    return _png_chunk(b"tEXt", keyword + b"\x00" + text)
+
+
+def compressed_text_chunk(keyword, text):
+    """A zTXt chunk: like tEXt, but the text is zlib-compressed, so a plain search can't see it."""
+    return _png_chunk(b"zTXt", keyword + b"\x00\x00" + zlib.compress(text))
+
+
+def international_text_chunk(keyword, text):
+    """An iTXt chunk, uncompressed: keyword, two flag bytes, an empty language and translated keyword, the text."""
+    return _png_chunk(b"iTXt", keyword + b"\x00\x00\x00\x00\x00" + text)
+
+
+def with_wrong_checksum(chunk):
+    return chunk[:-1] + bytes([chunk[-1] ^ 0xFF])
+
+
+def png_with_edited_height(real_height=32, shown_height=16):
+    """A PNG whose height was lowered in the IHDR chunk without fixing the chunk's checksum."""
+    png = bytearray(png_bytes(16, real_height))
+    png[20:24] = struct.pack(">I", shown_height)   # bytes 16-19 are the width, 20-23 the height
+    return bytes(png)
+
+
+# Step 18: PNG chunks
+SAMPLES += [
+    Sample("png_comment_base64.png", png_bytes(extra=text_chunk(b"Comment", base64.b64encode(b"sample{in_a_png_comment}"))),
+           "PNG image", ["sample{in_a_png_comment}"], "a base64 flag in a PNG text chunk", "base64"),
+    Sample("png_comment_plain.png", png_bytes(extra=text_chunk(b"Author", b"sample{plain_png_comment}")),
+           "PNG image", ["sample{plain_png_comment}"], "a flag written straight into a text chunk"),
+    Sample("png_compressed_text.png", png_bytes(extra=compressed_text_chunk(b"Comment", squeezed(b"sample{in_compressed_text}"))),
+           "PNG image", ["sample{in_compressed_text}"],
+           "a flag in a zTXt chunk: compressed, so the plain flag search can't see it", "compressed text"),
+    Sample("png_itxt_hint.png", png_bytes(extra=international_text_chunk(b"Description", b"the password is in the blue pixels")),
+           "PNG image", [], "a hint in an iTXt chunk is shown as it is"),
+    Sample("png_made_up_chunk.png", png_bytes(extra=_png_chunk(b"seCr", zip_bytes({"hidden.txt": squeezed(b"sample{in_a_made_up_chunk}")},
+                                                                                 zipfile.ZIP_DEFLATED))),
+           "PNG image", [], "a zip inside a chunk whose name PNG doesn't define",
+           inside={"hidden.txt": ["sample{in_a_made_up_chunk}"]}),
+    Sample("png_edited_chunk.png", png_bytes(extra=with_wrong_checksum(text_chunk(b"Comment", b"this text was changed by hand"))),
+           "PNG image", [], "a chunk whose checksum no longer matches: it was edited after the file was made"),
+    Sample("png_edited_height.png", png_with_edited_height(), "PNG image", [],
+           "the height was lowered in IHDR and the checksum left alone, hiding the bottom of the picture"),
 ]
 
 

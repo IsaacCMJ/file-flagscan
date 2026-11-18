@@ -108,7 +108,7 @@ class FileType(unittest.TestCase):
     def test_each_type_gets_its_own_actions(self):
         _, out, _ = run(PREFIX, sample("picture.png"), sample("photo.jpg"))
         report = blocks(out)
-        self.assertIn("pngcheck -v", report["picture.png"])
+        self.assertIn("zsteg -a", report["picture.png"])
         self.assertIn("steghide", report["photo.jpg"])
         self.assertNotIn("steghide", report["picture.png"])
 
