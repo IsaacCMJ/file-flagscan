@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 import make_samples
-from tests.helpers import blocks, run, sample
+from tests.helpers import blocks, run, sample, usable
 from toolkit.checks import load_checks
 from toolkit.model import Context, Kind, Target
 
@@ -28,7 +28,7 @@ def scan_bytes(name, data, *extra):
 
 class WhatIsInside(unittest.TestCase):
     def test_every_sample_shows_the_right_flags_in_the_files_inside_it(self):
-        with_inside = [s for s in make_samples.SAMPLES if s.inside]
+        with_inside = [s for s in usable(make_samples.SAMPLES) if s.inside]
         self.assertTrue(with_inside)
         for s in with_inside:
             _, out, _ = run("sample", sample(s.name))

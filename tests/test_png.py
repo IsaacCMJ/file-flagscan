@@ -1,11 +1,15 @@
-"""Tests for Phase 4: PNG. Step 18 covers the chunk walk, Step 19 the edited size."""
+"""Tests for Phase 4: PNG. Step 18 covers the chunk walk, Step 19 the edited size, Step 20 the pixel bits."""
+import io
 import struct
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import make_samples
-from tests.helpers import SAMPLES, blocks, run, sample
+from tests.helpers import HAS_PILLOW, SAMPLES, blocks, run, sample
+from toolkit.checks import load_checks, pixel_bits
+from toolkit.model import Context, Kind, Target
 from toolkit.checks import png_chunks
 
 
@@ -131,6 +135,119 @@ class EditedSize(unittest.TestCase):
         started = time.perf_counter()
         block_of("png_bad_checksum.png")   # the worst case: every height and width tried, none fits
         self.assertLess(time.perf_counter() - started, 3.0)
+
+
+class LastBits(unittest.TestCase):
+    """Step 20: turning the last bit of each colour value back into bytes. No Pillow needed."""
+
+    # the worked example from the brief: pixel 1 is red 200, green 121, blue 37 and so on
+    VALUES = bytes([200, 121, 37, 10, 11, 2, 4, 6])   # last bits: 0 1 1 0 1 0 0 0
+
+    def test_msb_first(self):
+        self.assertEqual(pixel_bits.last_bits_to_bytes(self.VALUES, "msb"), b"h")   # 01101000 is "h"
+
+    def test_lsb_first(self):
+        self.assertEqual(pixel_bits.last_bits_to_bytes(self.VALUES, "lsb"), bytes([0b00010110]))
+
+    def test_leftover_bits_are_dropped(self):
+        self.assertEqual(pixel_bits.last_bits_to_bytes(self.VALUES + bytes([1, 1, 1]), "msb"), b"h")
+        self.assertEqual(pixel_bits.last_bits_to_bytes(bytes(5), "msb"), b"")
+
+    def test_what_counts_as_a_message(self):
+        looks = pixel_bits.looks_like_a_message
+        self.assertTrue(looks(b"the password is in the second file"))
+        self.assertTrue(looks(b"c2FtcGxle2VuY29kZWRfdGhlbl9oaWRkZW59"), "an encoding counts")
+        self.assertFalse(looks(b"!U[sB9s;:5|f"), "junk from a wrong reading: half punctuation")
+        self.assertFalse(looks(b"short text"), "under 12 characters")
+        self.assertFalse(looks(b"aaaaaaaaaaaaaaaa"), "fewer than 4 different characters")
+
+    def test_hiding_and_reading_agree(self):
+        for order in ("msb", "lsb"):
+            values = make_samples.hide_in_last_bits(bytes(48), b"hi!", order=order)
+            self.assertEqual(pixel_bits.last_bits_to_bytes(values, order)[:3], b"hi!")
+
+
+class WithoutPillow(unittest.TestCase):
+    def test_the_check_says_it_was_skipped(self):
+        context = Context(prefix="sample", config={})
+        with mock.patch.object(pixel_bits, "Image", None):
+            findings = load_checks()["pixel_bits"].run(Target("a.png", make_samples.png_bytes()), context)
+        self.assertEqual(len(findings), 1)
+        self.assertIn("pixel bits skipped: reading pixels needs Pillow", findings[0].message)
+
+    def test_list_says_it_needs_pillow(self):
+        _, out, _ = run("--list")
+        self.assertRegex(out, r"pixel_bits .*\(needs Pillow\)")
+
+
+@unittest.skipUnless(HAS_PILLOW, "needs Pillow")
+class PixelBits(unittest.TestCase):
+    """Step 20: the samples' flags are checked with every other sample; these check the details."""
+
+    def test_each_reading_is_named_where_the_flag_was_found(self):
+        for name, reading in (("lsb_rgb.png", "RGB, MSB-first"), ("lsb_blue_only.png", "B, MSB-first"),
+                              ("lsb_reversed_bits.png", "RGB, LSB-first"), ("lsb_alpha.png", "A, MSB-first"),
+                              ("lsb_in.bmp", "RGB, MSB-first")):
+            with self.subTest(sample=name):
+                self.assertIn(f"found in: pixel bits ({reading}), via least significant bits", block_of(name))
+
+    def test_hidden_base64_is_decoded(self):
+        block = block_of("lsb_base64.png")
+        self.assertIn("[+] sample{encoded_then_hidden}\n      found in: pixel bits (RGB, MSB-first), "
+                      "via least significant bits -> base64", block)
+        # the red-only reading of this picture once gave the junk text !U[sB9s;:5|f
+        self.assertEqual(block.count("start with text"), 1, "only the real reading shows its text")
+
+    def test_text_that_is_only_the_flag_is_not_repeated(self):
+        block = block_of("lsb_rgb.png")
+        self.assertEqual(block.count("sample{hidden_in_the_last_bits}"), 2, "once as the flag, once in the advice")
+        self.assertNotIn("start with text", block)
+
+    def test_hidden_text_is_shown(self):
+        self.assertIn("[*] the pixel bits (RGB, MSB-first) start with text: the password is in the second file",
+                      block_of("lsb_hint.png"))
+
+    def test_a_hidden_zip_is_opened(self):
+        _, out, _ = run("sample", sample("lsb_zip.png"))
+        report = blocks(out)
+        self.assertIn("[!] a ZIP archive is hidden in the pixel bits (RGB, MSB-first)", report["lsb_zip.png"])
+        self.assertIn("found inside: lsb_zip.lsb_RGB_msb.zip, inside the zip", report["flag.txt"])
+        # the hidden file is cut at its own end, so the noise after it isn't reported as extra data
+        self.assertNotIn("extra data", report["lsb_zip.lsb_RGB_msb.zip"])
+
+    def test_nothing_hidden_means_nothing_reported(self):
+        block = block_of("lsb_nothing.png")
+        self.assertNotIn("[+]", block)
+        self.assertNotIn("start with text", block)
+        self.assertIn("[*] pixel bits: 8 readings of the last bit (RGB, R, G, B; MSB- and LSB-first), 32 x 32 pixels", block)
+
+    def test_a_picture_with_transparency_gets_alpha_readings(self):
+        self.assertIn("12 readings of the last bit (RGB, R, G, B, A, RGBA;", block_of("lsb_alpha.png"))
+
+    def test_an_edited_size_is_read_on_the_repaired_copy(self):
+        _, out, _ = run("sample", sample("png_edited_height.png"))
+        report = blocks(out)
+        self.assertIn("pixel bits are read on the repaired copy", report["png_edited_height.png"])
+        self.assertIn("[*] pixel bits: 8 readings", report["png_edited_height.fixed_size.png"])
+
+    def test_a_damaged_png_says_its_pixels_could_not_be_read(self):
+        self.assertIn("[*] pixel bits not checked: Pillow couldn't read the pixels", block_of("picture.png"))
+
+    def test_the_limit_on_colour_values(self):
+        context = Context(prefix="sample", config={"limits": {"pixel_values": 300}})
+        data = next(s for s in make_samples.SAMPLES if s.name == "lsb_rgb.png").data
+        findings = load_checks()["pixel_bits"].run(Target("lsb_rgb.png", data), context)
+        self.assertIn("only the first 300 colour values", findings[0].message)
+        self.assertIn("sample{hidden_in_the_last_bits}", [f.message for f in findings if f.kind is Kind.FLAG],
+                      "the flag sits in the first 256 bits, so it is still found")
+
+    def test_a_large_picture_stays_quick(self):
+        from PIL import Image
+        buffer = io.BytesIO()
+        Image.frombytes("RGB", (1000, 1000), bytes(make_samples.busy_pixels(1000, 1000))).save(buffer, "PNG")
+        started = time.perf_counter()
+        load_checks()["pixel_bits"].run(Target("big.png", buffer.getvalue()), Context(prefix="sample", config={}))
+        self.assertLess(time.perf_counter() - started, 5.0)
 
 
 class Advice(unittest.TestCase):

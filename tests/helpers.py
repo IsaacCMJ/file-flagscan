@@ -10,6 +10,20 @@ from toolkit import cli
 _folder = tempfile.TemporaryDirectory(prefix="flagscan-samples-")
 SAMPLES = make_samples.build(_folder.name)  # a fresh copy for every test run, removed afterwards
 
+try:
+    import PIL  # noqa: F401  (only checking that it is installed)
+    HAS_PILLOW = True
+except ImportError:
+    HAS_PILLOW = False
+
+INSTALLED = {"Pillow": HAS_PILLOW}
+
+
+def usable(samples):
+    """The samples whose answer this machine can produce: a sample that needs Pillow is left
+    out when Pillow isn't installed, so the suite still passes there (its own tests are skipped)."""
+    return [s for s in samples if not s.needs or INSTALLED.get(s.needs, False)]
+
 
 def sample(name):
     return str(Path(SAMPLES) / name)

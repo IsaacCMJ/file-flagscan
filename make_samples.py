@@ -49,6 +49,7 @@ class Sample:
     how: str = ""             # if set, the "via ..." the report must show for the flag
     readable: list = field(default_factory=list)   # the readable messages it must show, best first
     inside: dict = field(default_factory=dict)     # {name of something found inside it: the flags that must show there}
+    needs: str = ""           # a library the tool needs to get the right answer, e.g. "Pillow"
 
 
 SAMPLES = [
@@ -473,6 +474,100 @@ SAMPLES += [
            "the width was lowered instead of the height"),
     Sample("png_bad_checksum.png", png_with_bad_checksum(), "PNG image", [],
            "the IHDR checksum itself was overwritten, so no size fits it"),
+]
+
+
+def png_from_pixels(width, height, values, alpha=False):
+    """A PNG built from raw colour values: R, G, B (and A) for each pixel, row by row from the top.
+
+    Each row is stored with a 0 in front of it, which tells a PNG reader "this row is stored
+    as it is" (no filter). Real PNG writers pick cleverer filters to compress better.
+    """
+    channels = 4 if alpha else 3
+    header = struct.pack(">IIBBBBB", width, height, 8, 6 if alpha else 2, 0, 0, 0)   # colour type 6 = RGBA, 2 = RGB
+    stride = width * channels
+    rows = b"".join(b"\x00" + bytes(values[row * stride:(row + 1) * stride]) for row in range(height))
+    return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", header) + _png_chunk(b"IDAT", zlib.compress(rows)) + _png_chunk(b"IEND", b"")
+
+
+def bmp_from_pixels(width, height, values):
+    """A 24-bit BMP from raw R, G, B values given row by row from the top.
+
+    A BMP is stored the other way up (the bottom row first) and each pixel as blue, green, red,
+    with every row padded to a multiple of 4 bytes. Pillow undoes all of that when it reads one.
+    """
+    stride = width * 3
+    padding = b"\x00" * (-stride % 4)
+    rows = []
+    for row in range(height - 1, -1, -1):
+        line = values[row * stride:(row + 1) * stride]
+        rows.append(b"".join(bytes([line[i + 2], line[i + 1], line[i]]) for i in range(0, stride, 3)) + padding)
+    pixel_data = b"".join(rows)
+    info = struct.pack("<IiiHHIIiiII", 40, width, height, 1, 24, 0, len(pixel_data), 2835, 2835, 0, 0)
+    header = b"BM" + struct.pack("<IHHI", 14 + len(info) + len(pixel_data), 0, 0, 14 + len(info))
+    return header + info + pixel_data
+
+
+def hide_in_last_bits(values, message, channels=3, use=(0, 1, 2), order="msb"):
+    """Hide a message in the last bit of the colour values, the way LSB tools do.
+
+    `values` are the colour values of every pixel in turn (R, G, B, R, G, B, ...), `channels`
+    is how many values each pixel has, and `use` says which of them carry bits: (0, 1, 2) is
+    red, green and blue, (2,) is blue alone, (3,) is alpha.
+    """
+    values = bytearray(values)
+    bits = "".join(f"{byte:08b}" if order == "msb" else f"{byte:08b}"[::-1] for byte in message)
+    places = [i for i in range(len(values)) if i % channels in use]
+    if len(bits) > len(places):
+        raise ValueError(f"the message needs {len(bits)} bits but the picture only has {len(places)}")
+    for place, bit in zip(places, bits):
+        values[place] = (values[place] & 0b11111110) | int(bit)   # keep the first 7 bits, set the last one
+    return bytes(values)
+
+
+def busy_pixels(width, height, channels=3):
+    """Colour values with no pattern, like a photo, so the last bits are noise until something is hidden."""
+    return _noise.randbytes(width * height * channels)
+
+
+LSB_FLAG = b"sample{hidden_in_the_last_bits}\x00"   # hiding tools often end a message with a zero byte
+
+
+# Step 20: pixel bits (LSB). Pillow is needed to read them, so each sample says so.
+SAMPLES += [
+    Sample("lsb_rgb.png", png_from_pixels(32, 32, hide_in_last_bits(busy_pixels(32, 32), LSB_FLAG)),
+           "PNG image", ["sample{hidden_in_the_last_bits}"], "a flag in the last bits of red, green and blue",
+           "least significant bits", needs="Pillow"),
+    Sample("lsb_blue_only.png", png_from_pixels(32, 32, hide_in_last_bits(busy_pixels(32, 32), b"sample{only_blue}\x00", use=(2,))),
+           "PNG image", ["sample{only_blue}"], "a flag in the last bit of the blue values alone",
+           "least significant bits", needs="Pillow"),
+    Sample("lsb_reversed_bits.png",
+           png_from_pixels(32, 32, hide_in_last_bits(busy_pixels(32, 32), b"sample{bits_backwards}\x00", order="lsb")),
+           "PNG image", ["sample{bits_backwards}"], "bits packed LSB-first: each byte's bits in reverse",
+           "least significant bits", needs="Pillow"),
+    Sample("lsb_alpha.png",
+           png_from_pixels(32, 32, hide_in_last_bits(busy_pixels(32, 32, 4), b"sample{in_the_alpha}\x00", channels=4, use=(3,)),
+                           alpha=True),
+           "PNG image", ["sample{in_the_alpha}"], "a flag in the alpha (transparency) values",
+           "least significant bits", needs="Pillow"),
+    Sample("lsb_base64.png",
+           png_from_pixels(32, 32, hide_in_last_bits(busy_pixels(32, 32), base64.b64encode(b"sample{encoded_then_hidden}") + b"\x00")),
+           "PNG image", ["sample{encoded_then_hidden}"], "base64 hidden in the pixel bits: the decoders finish the job",
+           "least significant bits -> base64", needs="Pillow"),
+    Sample("lsb_hint.png",
+           png_from_pixels(32, 32, hide_in_last_bits(busy_pixels(32, 32), b"the password is in the second file\x00")),
+           "PNG image", [], "a hint hidden in the pixel bits: shown as text", needs="Pillow"),
+    Sample("lsb_zip.png",
+           png_from_pixels(32, 32, hide_in_last_bits(busy_pixels(32, 32),
+                                                     zip_bytes({"flag.txt": squeezed(b"sample{zip_in_the_pixels}")},
+                                                               zipfile.ZIP_DEFLATED))),
+           "PNG image", [], "a whole zip hidden in the pixel bits", needs="Pillow",
+           inside={"lsb_zip.lsb_RGB_msb.zip": [], "flag.txt": ["sample{zip_in_the_pixels}"]}),
+    Sample("lsb_in.bmp", bmp_from_pixels(32, 32, hide_in_last_bits(busy_pixels(32, 32), b"sample{bitmap_bits}\x00")),
+           "BMP image", ["sample{bitmap_bits}"], "a flag in the last bits of a BMP (stored bottom row first, BGR)",
+           "least significant bits", needs="Pillow"),
+    Sample("lsb_nothing.png", png_from_pixels(32, 32, busy_pixels(32, 32)), "PNG image", [],
+           "a busy picture with nothing hidden: no flag and no text expected", needs="Pillow"),
 ]
 
 
