@@ -56,8 +56,8 @@ class TerminalReporter:
         if not findings:
             self._say("  nothing found")
         for finding in findings:
-            if finding.kind is Kind.NEXT:
-                continue
+            if finding.kind in (Kind.NEXT, Kind.SAVED):
+                continue   # next actions come last; saved files are summed up by the command line
             if finding.kind is Kind.FLAG:
                 self.flags.add(finding.message)
             self._say("  " + self._paint(finding.kind, f"{SYMBOLS[finding.kind]} {finding.message}"))

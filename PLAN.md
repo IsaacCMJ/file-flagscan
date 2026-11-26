@@ -81,7 +81,7 @@ flag prefix + files --> Target --> Engine --> Sequence (from config) --> Checks 
 |---|---|---|
 | **Target** | The thing being examined: its bytes, a name, and how we got to it. A file you passed in and a file found inside another file are both Targets | New kinds of input |
 | **Check** | One trick per file in `checks/`. Takes a Target (plus the run's context: flag prefix and config), returns Findings. Doesn't print, doesn't write files, doesn't call other checks | Adding a trick means adding one file |
-| **Finding** | What a check reports: a flag, a note, a warning, a next action, or new data to examine | New output formats; following data inside data |
+| **Finding** | What a check reports: a flag, a note, a warning, a next action, new data to examine, or a file to save without examining it (since Step 21) | New output formats; following data inside data |
 | **Sequence** | A list in the config file: which checks run for which kind of file, in what order, per profile (quick / full) | Changing the search order without touching code |
 | **Engine** | The only loop. Takes Targets from a queue, runs their sequence, queues any new data, skips repeats, enforces limits. If a check crashes, it reports that and carries on | A broken new check can't break a scan |
 | **Reporter** | Turns Findings into output, one block per file | Terminal now; JSON or HTML later |
@@ -449,6 +449,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-21 | Both bit orders are tried | Isaac's choice. Doubles the readings for very little time | 20 |
 | 2026-11-21 | A reading without a flag is still checked for a hidden file and for readable text | Isaac's choice. A hidden hint or file is as useful as a flag | 20 |
 | 2026-11-26 | CyberChef runs inside the tool, through its Node.js package, as a step after the tool adapter | Isaac solved a challenge (a picture written as binary digits) in CyberChef that flagscan missed, and chose to run CyberChef in the tool over two lighter options: teaching the tool to recognise decoded files, and printing CyberChef links | 30 |
+| 2026-11-26 | A sixth kind of Finding, "saved file": a file the command line writes to disk but nothing examines, such as a bit-plane picture. The report shows one line per folder (`saved 24 pictures in chall_planes`), and a file name may include one folder. A name that would lead outside the scanned file's folder is refused | Isaac's choice for Step 21. It changes one of the basic shapes in section 3, so it was committed on its own, before the bit-planes code; no existing check had to change | 21 |
 
 ## 9. Plan change log
 

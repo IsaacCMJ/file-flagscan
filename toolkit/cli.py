@@ -75,23 +75,55 @@ def list_checks():
         print(f"  {item.name.ljust(width)}  {item.about}")
 
 
-def save_found_files(findings, folder):
-    """Write to disk whatever the checks marked as worth saving, beside the file being scanned.
+PICTURE_ENDINGS = (".png", ".jpg", ".jpeg", ".gif", ".bmp")
 
-    Checks never write files themselves. A check hands back the data with a file name (save_as),
-    and this is the one place that does the writing. Each save is added to the findings as a note.
+
+def _inside(folder, name):
+    """The path to save `name` at, inside `folder`. None if the name would lead outside it
+    (a name such as ../../x.png), whatever a file inside a challenge happened to be called."""
+    base = os.path.abspath(folder or ".")
+    if os.path.commonpath([base, os.path.abspath(os.path.join(base, name))]) != base:
+        return None
+    return os.path.join(folder, os.path.normpath(name))
+
+
+def save_found_files(findings, folder):
+    """Write to disk whatever the checks handed back to save, beside the file being scanned.
+
+    Checks never write files themselves; this is the one place that does. Two kinds of finding
+    carry a file. New data marked worth saving (a repaired copy, which is also scanned) gets a
+    "saved:" note of its own. A saved file (Kind.SAVED, such as a bit-plane picture) is written
+    but not listed one by one: each folder they went into gets a single line instead.
     """
-    for finding in list(findings):
-        if not finding.save_as or finding.data is None:
+    kept, saved_in = [], {}
+    for finding in findings:
+        if finding.kind is Kind.SAVED:
+            destination = _inside(folder, finding.save_as)
+            if destination is None:
+                kept.append(Finding(Kind.WARNING, f"not saved: {finding.save_as} would land outside the folder",
+                                    check="save"))
+                continue
+            try:
+                os.makedirs(os.path.dirname(destination) or ".", exist_ok=True)
+                with open(destination, "wb") as handle:
+                    handle.write(finding.data.data)
+                saved_in.setdefault(os.path.dirname(destination), []).append(destination)
+            except OSError as problem:
+                kept.append(Finding(Kind.WARNING, f"could not save {destination}: {problem.strerror}", check="save"))
             continue
-        destination = os.path.join(folder, os.path.basename(finding.save_as))
-        try:
-            with open(destination, "wb") as handle:
-                handle.write(finding.data.data)
-            findings.append(Finding(Kind.NOTE, f"saved: {destination}", check="save"))
-        except OSError as problem:
-            findings.append(Finding(Kind.WARNING, f"could not save {destination}: {problem.strerror}", check="save"))
-    return findings
+        kept.append(finding)
+        if finding.save_as and finding.data is not None:
+            destination = os.path.join(folder, os.path.basename(finding.save_as))
+            try:
+                with open(destination, "wb") as handle:
+                    handle.write(finding.data.data)
+                kept.append(Finding(Kind.NOTE, f"saved: {destination}", check="save"))
+            except OSError as problem:
+                kept.append(Finding(Kind.WARNING, f"could not save {destination}: {problem.strerror}", check="save"))
+    for where, files in saved_in.items():
+        noun = "pictures" if all(name.lower().endswith(PICTURE_ENDINGS) for name in files) else "files"
+        kept.append(Finding(Kind.NOTE, f"saved {len(files)} {noun} in {where or '.'}", check="save"))
+    return kept
 
 
 def main(argv=None):

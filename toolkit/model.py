@@ -10,6 +10,7 @@ class Kind(Enum):
     WARNING = "warning"      # something that looks wrong or suspicious
     NEXT = "next action"     # something you could do next
     DATA = "new data"        # new data to examine: a file found inside, decoded text
+    SAVED = "saved file"     # a file to write to disk but not examine, such as a bit-plane picture
 
 
 @dataclass
@@ -38,5 +39,6 @@ class Finding:
     check: str = ""                # the check that found it
     where: str = ""                # the place in the file, e.g. "text chunk 'Comment'"
     how: str = ""                  # the steps that led there, e.g. "base64"
-    data: Target | None = None     # for Kind.DATA: the new thing to examine
-    save_as: str = ""              # for Kind.DATA: a file name, if the new thing is worth saving to disk
+    data: Target | None = None     # for Kind.DATA: the new thing to examine; for Kind.SAVED: the file to write
+    save_as: str = ""              # the name to save the data under, beside the scanned file. Kind.SAVED
+                                   # may put it in a folder, e.g. "chall_planes/red_bit0.png"
