@@ -292,24 +292,27 @@ The command takes files only for now. How pasted text gets in is decided at the 
 | ☐ | 27. PNG tools | Wrap the ones you want: zsteg, pngcheck, exiftool, binwalk (needs Step 25) | Which tools; when both a built check and a wrapped tool exist, which runs | Each wrapped tool's results show up as findings |
 | ☐ | 28. Disk images | Sleuth Kit: partitions, file list, export files (deleted too), scan each (needs Step 25) | Count and size limits; which filesystems to test | A disk image with a deleted file gives its flag |
 | ☐ | 29. Network captures | Wireshark's command-line tool, tshark: rebuild each conversation in a pcap or pcapng, pull out the files that were transferred, and scan each (needs Step 25) | Which kinds of traffic to rebuild first (web, FTP, plain TCP); count and size limits | A capture where a file was sent over the network gives the flag inside that file. A flag split across packets is found. Without tshark: "skipped" |
+| ☐ | 30. CyberChef | Run CyberChef's own operations from inside the tool through its Node.js package (`cyberchef`), for example its Magic operation, which tries many recipes by itself. Results that turn out to be files (a picture, a zip) go back to the engine to be scanned, so a picture written as binary digits is recognised and saved (needs Step 25) | Magic, a fixed list of recipes in the config, or both; which files it runs on; where Node.js runs (D1) | A picture written as binary digits comes out as a saved picture. A base64 or hex sample is solved by CyberChef. Without Node.js: "skipped" |
 
 Samples that need an outside tool to create (a steghide JPEG, a disk image, a network capture) are made once and stored.
 
 Network captures are already recognised (Step 14), and the flag search and strings checks already run on a capture's raw bytes, so a flag sent as plain text is found today. Step 29 is for what that misses: flags split across packets, files sent over the network, and compressed traffic.
 
+CyberChef (Step 30) needs Node.js 24 or newer: the `cyberchef` package (11.6.0, 2026-11-20) says so. Node.js isn't installed on Windows or in WSL yet (checked 2026-11-26), and Ubuntu's own package is Node.js 22, too old, so in WSL it would come from Node.js's own installer. CyberChef's Node.js version leaves out only flow control (Fork, Merge, Jump, Label, Comment) and a few JavaScript formatters; Magic and From Binary are included.
+
 ### Phase 7: Converters → v0.7
 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
-| ☐ | 30. Images to PDF | The original idea, plus changing image format (needs Pillow) | How converters are called, since the main command is flag prefix + files; page order rule; what happens to transparency | 3 images become one PDF with page2 before page10 |
-| ☐ | 31. Dumps to files | Hex dump or base64 text to a real file; show text in every encoding | Which dump formats to accept | A pasted hex dump rebuilds the original file byte for byte |
+| ☐ | 31. Images to PDF | The original idea, plus changing image format (needs Pillow) | How converters are called, since the main command is flag prefix + files; page order rule; what happens to transparency | 3 images become one PDF with page2 before page10 |
+| ☐ | 32. Dumps to files | Hex dump or base64 text to a real file; show text in every encoding | Which dump formats to accept | A pasted hex dump rebuilds the original file byte for byte |
 
 ### Phase 8: Output and comfort → v1.0
 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
-| ☐ | 32. Save and export | An option that saves extracted files; a JSON report | Folder layout; what the report holds | The option produces the files. The JSON lists every finding |
-| ☐ | 33. Ease of use | No-argument mode (paste or drag a file in); install as a `flagscan` command | What the no-argument mode asks | `flagscan hkcert26 file.png` works from any folder |
+| ☐ | 33. Save and export | An option that saves extracted files; a JSON report | Folder layout; what the report holds | The option produces the files. The JSON lists every finding |
+| ☐ | 34. Ease of use | No-argument mode (paste or drag a file in); install as a `flagscan` command | What the no-argument mode asks | `flagscan hkcert26 file.png` works from any folder |
 
 ## 6. Upgrade recipes
 
@@ -445,6 +448,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-21 | Readings: RGB, each channel alone, plus alpha and RGBA when present | Isaac's choice. Covers the usual hiding tools; reversed BGR order is left for later | 20 |
 | 2026-11-21 | Both bit orders are tried | Isaac's choice. Doubles the readings for very little time | 20 |
 | 2026-11-21 | A reading without a flag is still checked for a hidden file and for readable text | Isaac's choice. A hidden hint or file is as useful as a flag | 20 |
+| 2026-11-26 | CyberChef runs inside the tool, through its Node.js package, as a step after the tool adapter | Isaac solved a challenge (a picture written as binary digits) in CyberChef that flagscan missed, and chose to run CyberChef in the tool over two lighter options: teaching the tool to recognise decoded files, and printing CyberChef links | 30 |
 
 ## 9. Plan change log
 
@@ -456,6 +460,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-10 | The Record beat changed: each step now ends with a pull request on GitHub that Isaac merges, in place of a local commit |
 | 2026-11-11 | New Step 8, "Next-move advisor", added at the end of Phase 1 at Isaac's request. Every later step moved up one number (the tool adapter is now Step 25). Step 3 is unchanged: its per-type list becomes the fallback |
 | 2026-11-11 | New Step 29, "Network captures" (Wireshark / tshark), added to the end of Phase 6 at Isaac's request. The steps of Phases 7 and 8 moved up one number (Images to PDF is now Step 30) |
+| 2026-11-26 | New Step 30, "CyberChef", added at the end of Phase 6 at Isaac's request. The steps of Phases 7 and 8 moved up one number (Images to PDF is now Step 31) |
 
 ## 10. Where the old build did each thing
 
