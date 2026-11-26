@@ -21,6 +21,7 @@ readable = 5     # the most readable decoded messages shown for one file
 unpack_mb = 50   # the largest single file an archive may unpack into memory, in megabytes
 pixel_values = 3000000   # the most colour values the pixel-bits check reads (hidden data starts at the first pixel)
 plane_pixels = 16000000  # the most pixels the bit-planes check draws (4,000 x 4,000); bigger pictures: the top rows
+tool_seconds = 120   # the longest one outside program (steghide, zsteg...) may run before it is stopped
 hidden = 20      # the most files found inside one file that are followed
 strings = 500    # the most strings from one binary file that are run through the decoders (each takes 3 to 15 ms)
 

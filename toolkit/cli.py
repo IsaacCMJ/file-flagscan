@@ -4,6 +4,7 @@ import os
 import re
 import sys
 
+from . import tools
 from .advisor import RULES
 from .checks import load_checks
 from .config import ConfigError, load_config
@@ -18,6 +19,7 @@ example: python flagscan.py hkcert26 chall.png notes.txt
          python flagscan.py hkcert26 chall.png --profile full
          python flagscan.py hkcert26 --text 'aGtjZXJ0MjZ7...'     scans text you paste, no file needed
          python flagscan.py --list        shows every check and next-move rule
+         python flagscan.py --tools       shows which outside tools (steghide, zsteg...) are installed
 
 The flag prefix is the part of a flag before the braces: for hkcert26{...} type hkcert26."""
 
@@ -73,6 +75,34 @@ def list_checks():
     print(f"{len(RULES)} next-move rules, applied in this order:")
     for item in RULES:
         print(f"  {item.name.ljust(width)}  {item.about}")
+
+
+def tools_line():
+    """One line for the top of every scan: which outside tools were found, and where."""
+    found = tools.locate_all()
+    here = [name for name, location in found.items() if location and location.where == "this system"]
+    in_wsl = [name for name, location in found.items() if location and location.where == "WSL"]
+    missing = [name for name, location in found.items() if location is None]
+    parts = ([", ".join(here) + " (this system)"] if here else []) + ([", ".join(in_wsl) + " (WSL)"] if in_wsl else [])
+    line = "tools: " + ("; ".join(parts) or "none found")
+    if missing:
+        line += "; missing: " + ", ".join(missing)
+    return line + "  (see --tools)"
+
+
+def list_tools():
+    found = tools.locate_all()
+    width = max(len(tool.name) for tool in tools.TOOLS)
+    places = "this system first, then inside WSL (Ubuntu)" if os.name == "nt" else "this system"
+    print(f"{len(tools.TOOLS)} outside tools, looked for on {places}:")
+    for tool in tools.TOOLS:
+        location = found[tool.name]
+        status = f"found ({location.where})" if location else "missing"
+        print(f"  {tool.name.ljust(width)}  {status.ljust(19)}  {tool.about}")
+        if location is None:
+            print(f"  {' ' * width}  {' ' * 19}  to install it in Ubuntu: {tool.install}")
+    count = sum(1 for location in found.values() if location)
+    print(f"\n{count} found, {len(found) - count} missing")
 
 
 PICTURE_ENDINGS = (".png", ".jpg", ".jpeg", ".gif", ".bmp")
@@ -131,6 +161,7 @@ def main(argv=None):
     parser.add_argument("-h", "--help", action="store_true")
     parser.add_argument("--demo", action="store_true")  # show one hand-made finding of each kind
     parser.add_argument("--list", action="store_true")
+    parser.add_argument("--tools", action="store_true")
     parser.add_argument("--profile", default="quick")
     parser.add_argument("--text")
     parser.add_argument("prefix", nargs="?")
@@ -142,6 +173,9 @@ def main(argv=None):
             return 0
         if args.list:
             list_checks()
+            return 0
+        if args.tools:
+            list_tools()
             return 0
         check_input(args.prefix, args.files, args.text)
     except InputError as problem:
@@ -158,7 +192,7 @@ def main(argv=None):
 
     checks = load_checks()
     reporter = TerminalReporter()
-    reporter.start(args.prefix)
+    reporter.start(args.prefix, tools_line())
     for path in args.files:
         try:
             with open(path, "rb") as handle:

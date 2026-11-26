@@ -42,8 +42,10 @@ class TerminalReporter:
         code = COLOURS.get(kind)
         return f"\033[{code}m{text}\033[0m" if self.colour and code else text
 
-    def start(self, prefix):
+    def start(self, prefix, tools_line=""):
         self._say(f"flag prefix: {prefix}  (flags look like {prefix}{{...}})")
+        if tools_line:
+            self._say(tools_line)
 
     def file(self, target, findings):
         """One block: the file, its findings in the order found, then the next actions as a to-do list."""
