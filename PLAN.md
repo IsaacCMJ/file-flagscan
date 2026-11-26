@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Phase 4 in progress: Step 21 done, Step 22 is next · **Version:** v0.3 on main, plus Steps 18 and 19 (Steps 20 and 21 wait on their branches) · **Last updated:** 2026-11-26
+> **Status:** Phase 4 paused after Step 21. Next: Step 25 (tool adapter), then Step 26 (steghide), then back to Step 22 · **Version:** v0.3 on main, plus Steps 18 and 19 (Steps 20 and 21 wait on their branches) · **Last updated:** 2026-11-26
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -468,6 +468,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-11 | New Step 8, "Next-move advisor", added at the end of Phase 1 at Isaac's request. Every later step moved up one number (the tool adapter is now Step 25). Step 3 is unchanged: its per-type list becomes the fallback |
 | 2026-11-11 | New Step 29, "Network captures" (Wireshark / tshark), added to the end of Phase 6 at Isaac's request. The steps of Phases 7 and 8 moved up one number (Images to PDF is now Step 30) |
 | 2026-11-26 | New Step 30, "CyberChef", added at the end of Phase 6 at Isaac's request. The steps of Phases 7 and 8 moved up one number (Images to PDF is now Step 31) |
+| 2026-11-26 | Order change: after Step 21 comes Step 25 (tool adapter), then Step 26 (steghide), then back to Step 22. Isaac: steghide "should be rlly rlly useful for jpeg", and Step 22's choice between building a wider pixel scan and wrapping zsteg also depends on the adapter. Steghide 0.5.1 is already installed in Isaac's WSL Ubuntu; stegseek is in Ubuntu's package list but not installed |
 
 ## 10. Where the old build did each thing
 
