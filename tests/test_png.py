@@ -8,7 +8,7 @@ from unittest import mock
 
 import make_samples
 from tests.helpers import HAS_PILLOW, SAMPLES, blocks, run, sample
-from toolkit.checks import load_checks, pixel_bits
+from toolkit.checks import bit_planes, load_checks, pixel_bits
 from toolkit.model import Context, Kind, Target
 from toolkit.checks import png_chunks
 
@@ -178,6 +178,14 @@ class WithoutPillow(unittest.TestCase):
     def test_list_says_it_needs_pillow(self):
         _, out, _ = run("--list")
         self.assertRegex(out, r"pixel_bits .*\(needs Pillow\)")
+        self.assertRegex(out, r"bit_planes .*\(needs Pillow\)")
+
+    def test_the_bit_planes_check_says_it_was_skipped(self):
+        context = Context(prefix="sample", config={})
+        with mock.patch.object(bit_planes, "Image", None):
+            findings = load_checks()["bit_planes"].run(Target("a.png", make_samples.png_bytes()), context)
+        self.assertEqual([f.message for f in findings],
+                         ["bit planes skipped: drawing them needs Pillow. Install it with: python -m pip install pillow"])
 
 
 @unittest.skipUnless(HAS_PILLOW, "needs Pillow")
@@ -248,6 +256,84 @@ class PixelBits(unittest.TestCase):
         started = time.perf_counter()
         load_checks()["pixel_bits"].run(Target("big.png", buffer.getvalue()), Context(prefix="sample", config={}))
         self.assertLess(time.perf_counter() - started, 5.0)
+
+
+@unittest.skipUnless(HAS_PILLOW, "needs Pillow")
+class BitPlanes(unittest.TestCase):
+    """Step 21: every bit plane is saved as a picture, and a plane that looks drawn on is pointed out."""
+
+    def planes_of(self, name):
+        _, out, _ = run("sample", sample(name))
+        return blocks(out)[name], Path(SAMPLES) / (name.rsplit(".", 1)[0] + "_planes")
+
+    def test_all_24_planes_are_saved_in_a_folder(self):
+        block, folder = self.planes_of("plane_drawing.png")
+        expected = {f"{colour}_bit{bit}.png" for colour in ("red", "green", "blue") for bit in range(8)}
+        self.assertEqual({path.name for path in folder.iterdir()}, expected)
+        self.assertIn(f"[*] saved 24 pictures in {folder}", block)
+        self.assertIn("[*] bit planes: 24 pictures, one for each bit of red, green and blue (scaled up 11x", block)
+
+    def test_the_drawing_is_readable_in_its_plane(self):
+        from PIL import Image
+        _, folder = self.planes_of("plane_drawing.png")
+        saved = Image.open(folder / "red_bit0.png")
+        self.assertEqual(saved.size, (64 * 11, 24 * 11), "a 64 x 24 picture is scaled up 11 times")
+        # shrink it back, one pixel per block, and compare with the word that was drawn
+        drawn = list(saved.convert("L").resize((64, 24), Image.Resampling.NEAREST).getdata())
+        self.assertEqual([1 if value else 0 for value in drawn], make_samples.FLAG_MASK)
+
+    def test_the_drawn_plane_is_pointed_out(self):
+        block, _ = self.planes_of("plane_drawing.png")
+        self.assertRegex(block, r"\[!\] the red bit 0 plane looks drawn on: \d+% of neighbouring pixels agree, "
+                                r"against \d+% in bit 1 above it")
+        self.assertIn("1. Open the red bit 0 plane and look at it: red_bit0.png in plane_drawing_planes", block)
+        self.assertEqual(block.count("looks drawn on"), 1, "only that plane")
+
+    def test_a_drawing_in_the_alpha_channel(self):
+        block, folder = self.planes_of("plane_alpha_drawing.png")
+        self.assertIn("[!] the alpha bit 0 plane looks drawn on: every plane above it is one solid colour", block)
+        self.assertEqual(len(list(folder.iterdir())), 32, "red, green, blue and alpha")
+
+    def test_no_false_alarms(self):
+        for name in ("plane_flat.png", "lsb_nothing.png", "lsb_rgb.png", "lsb_in.bmp", "whole.png"):
+            with self.subTest(sample=name):
+                block, _ = self.planes_of(name)
+                self.assertNotIn("looks drawn on", block)
+
+    def test_a_bmp_gets_its_planes_too(self):
+        _, folder = self.planes_of("lsb_in.bmp")
+        self.assertEqual(len(list(folder.iterdir())), 24)
+
+    def test_a_grey_picture_has_8_planes(self):
+        from PIL import Image
+        buffer = io.BytesIO()
+        Image.frombytes("L", (40, 40), make_samples.busy_pixels(40, 40, 1)).save(buffer, "PNG")
+        findings = load_checks()["bit_planes"].run(Target("grey.png", buffer.getvalue()), Context("sample", {}))
+        saved = [f.save_as for f in findings if f.kind is Kind.SAVED]
+        self.assertEqual(saved, [f"grey_planes/grey_bit{bit}.png" for bit in range(7, -1, -1)])
+
+    def test_a_damaged_png_says_its_planes_were_not_saved(self):
+        self.assertIn("[*] bit planes not saved: Pillow couldn't read the pixels", block_of("picture.png"))
+
+    def test_an_edited_size_gets_planes_for_the_repaired_copy(self):
+        _, out, _ = run("sample", sample("png_edited_height.png"))
+        report = blocks(out)
+        self.assertIn("bit planes are saved for the repaired copy", report["png_edited_height.png"])
+        self.assertIn("png_edited_height.fixed_size_planes", report["png_edited_height.fixed_size.png"])
+
+    def test_a_huge_picture_is_drawn_from_its_top_rows(self):
+        data = next(s for s in make_samples.SAMPLES if s.name == "plane_drawing.png").data
+        context = Context(prefix="sample", config={"limits": {"plane_pixels": 640}})
+        findings = load_checks()["bit_planes"].run(Target("plane_drawing.png", data), context)
+        self.assertIn("only the first 10 of 24 rows", findings[0].message)
+
+    def test_a_large_picture_stays_quick(self):
+        from PIL import Image
+        buffer = io.BytesIO()
+        Image.frombytes("RGB", (1000, 1000), bytes(make_samples.busy_pixels(1000, 1000))).save(buffer, "PNG")
+        started = time.perf_counter()
+        load_checks()["bit_planes"].run(Target("big.png", buffer.getvalue()), Context(prefix="sample", config={}))
+        self.assertLess(time.perf_counter() - started, 10.0)
 
 
 class Advice(unittest.TestCase):
