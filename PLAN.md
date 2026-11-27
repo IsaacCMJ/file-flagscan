@@ -80,8 +80,8 @@ flag prefix + files --> Target --> Engine --> Sequence (from config) --> Checks 
 | Part | Its one job | What this makes easy later |
 |---|---|---|
 | **Target** | The thing being examined: its bytes, a name, and how we got to it. A file you passed in and a file found inside another file are both Targets | New kinds of input |
-| **Check** | One trick per file in `checks/`. Takes a Target (plus the run's context: flag prefix and config), returns Findings. Doesn't print, doesn't write files, doesn't call other checks | Adding a trick means adding one file |
-| **Finding** | What a check reports: a flag, a note, a warning, a next action, new data to examine, or a file to save without examining it (since Step 21) | New output formats; following data inside data |
+| **Check** | One trick per file in `checks/`. Takes a Target (plus the run's context: flag prefix and config), returns Findings. Doesn't print, doesn't write files, doesn't call other checks. May declare a title, its name in the progress report (since Step 33) | Adding a trick means adding one file |
+| **Finding** | What a check reports: a flag, a note, a warning, a next action, new data to examine, a file to save without examining it (since Step 21), or a step: what one step of the scan did, shown as progress (since Step 33) | New output formats; following data inside data |
 | **Sequence** | A list in the config file: which checks run for which kind of file, in what order, per profile (quick / full) | Changing the search order without touching code |
 | **Engine** | The only loop. Takes Targets from a queue, runs their sequence, queues any new data, skips repeats, enforces limits. If a check crashes, it reports that and carries on | A broken new check can't break a scan |
 | **Reporter** | Turns Findings into output, one block per file | Terminal now; JSON or HTML later |
@@ -465,6 +465,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-26 | Installed tools are shown by `--tools` and on a line at the top of every scan | Isaac's choice. Isaac wanted both: the full list on request, and a reminder on every scan | 25 |
 | 2026-11-26 | The adapter knows all eight tools the plan names | Isaac's choice. `--tools` shows the whole picture from the start; each tool still gets its own check in its own step | 25 |
 | 2026-11-26 | One outside program may run for at most 2 minutes | Isaac's choice. Room for slow jobs such as stegseek working through a big word list | 25 |
+| 2026-11-26 | A seventh kind of Finding, "step": what one step of the scan did (`Base64 Decode: not base64`), shown as progress and not among the findings. A check may also declare a title for the progress report (`PNG chunks`); without one, the title is made from its name | Needed for Isaac's progress report (Step 33): the decode check reports a line per decoder, and the reporter has to tell those lines from findings. It changes basic shapes, so it was committed on its own; no existing check had to change | 33 |
 
 ## 9. Plan change log
 
