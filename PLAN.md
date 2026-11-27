@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Step 33 done, ahead of its phase; Step 26 (steghide) is next, then back to Step 22 · **Version:** v0.3 on main, plus Steps 18 and 19 (Steps 20, 21, 25 and 33 wait on their branches) · **Last updated:** 2026-11-26
+> **Status:** Step 33 done, ahead of its phase; Step 26 (steghide) is next, then back to Step 22 · **Version:** v0.3 on main, plus Steps 18 and 19 (Steps 20, 21, 25 and 33 wait on their branches, to be merged in that order) · **Last updated:** 2026-11-27
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -55,13 +55,16 @@ Claude explains, builds exactly what was decided, tests it, and keeps this file 
 
 **Changing the plan.** Any step can be reordered, split, merged, dropped or rewritten. Isaac says
 what should change. Claude updates this file first, notes it in the change log (section 9), and then
-work continues. Two things keep changes cheap:
+work continues. Three things keep changes cheap:
 
 - **Only Phase 1 has a fixed order.** Every later phase depends on Phase 1 alone (exceptions are
   marked "needs"), so later phases can be done in any order, or skipped.
 - **Detail is filled in late.** Phase 1 is detailed now. Later phases are one line per step and get
   their detail in the Brief when we reach them. Detailed plans for far-off steps go stale, so we
   don't write them early.
+- **A step done early keeps its number.** A number is the step's place in the plan, not when it was
+  built, and branches are merged in the order they were built. Steps 25 and 33 were built before
+  22 to 24, so they merge as 20, 21, 25, 33, and main's gaps fill in later (Isaac's choice, 2026-11-27).
 
 **End of each phase:** run the tool on a few real challenge files you've already played. Anything
 it missed goes to the Backlog. Then the version number goes up.
@@ -383,6 +386,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 - Report text that looks like the inside of a flag (symbol-words joined by underscores, such as `r0t_th1rteen`) as a possible flag when the prefix and braces are missing. Offered in Step 13; Isaac chose not to for now
 - Strings: a faster decoder search for binaries with thousands of strings (most of the time goes on XOR tries after rotations, which Isaac allowed in Step 12)
 - **Isaac's planned update (asked for on 2026-11-26; remind Isaac after Step 26):** besides decoding, encode the flag prefix in every encoding the tool knows and search a very large text for those encoded forms directly. That's much faster than decoding everything, like searching for known words. One thing to know when building it: base64 turns the same prefix into three different strings, depending on where in the text it starts, because base64 works in groups of 3 bytes
+- **Isaac's idea (2026-11-27): files with lots of files inside.** A concern for scans of such files. Isaac's idea, optional and to be worked out later: an option the user can switch on for a more detailed search on every subfile. What happens today, seen on `disko-1.dd.gz` (a 50 MB disk image): the hidden files check copies each file it finds from its signature to the end of the parent (`target.data[offset:]` in `checks/hidden_files.py`), not to that file's own end. The disk holds 631 signatures (439 PNG, 185 ELF, 3 zip, 3 gzip, 1 JPEG) and the first 20 are followed; the PNGs are 106 bytes to 15 KB, but each copy was about 47 MB, so the same stretch of disk was scanned 19 times (956 MB of copies in memory, 1 min 40 s in WSL). For later: `END_FINDERS` (used for data after the end, and by pixel bits) knows where PNG, JPEG, PDF and zip files end; ELF, gzip, 7-Zip, RAR, SQLite and GIF have no end marker
 
 ## 8. Decision log
 
@@ -478,6 +482,8 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-26 | A check without its own line gets one worked out from what it found; a check that skips writes its own reason | Claude's choice. Every existing check shows up without being rewritten, and a skip never reads as "nothing spotted" | 33 |
 | 2026-11-26 | The file type is shown once, as the first line, not again as a note | Claude's choice. The same fact twice in one block is noise | 33 |
 | 2026-11-26 | `--quiet` (`-q`) hides the step lines | Claude's choice. A text file now gets about 18 lines; the old short report stays one switch away. Easy to remove if Isaac doesn't want it | 33 |
+| 2026-11-27 | Step numbers stay as they are: a step done early keeps its number, and branches merge in the order they were built | Isaac's choice. Isaac first said merging 20, 21, 25, 33 skips what's in the middle; offered renumbering to build order, Isaac kept the numbers | 20, 21, 25, 33 |
+| 2026-11-27 | No fix now for found files being copied to the end of the file they're in (seen on a 50 MB disk image); the concern and an optional "detailed search on every subfile" option go to the Backlog | Isaac's choice. Optional, to be worked out later | 16 |
 
 ## 9. Plan change log
 
@@ -492,6 +498,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-26 | New Step 30, "CyberChef", added at the end of Phase 6 at Isaac's request. The steps of Phases 7 and 8 moved up one number (Images to PDF is now Step 31) |
 | 2026-11-26 | Order change: after Step 21 comes Step 25 (tool adapter), then Step 26 (steghide), then back to Step 22. Isaac: steghide "should be rlly rlly useful for jpeg", and Step 22's choice between building a wider pixel scan and wrapping zsteg also depends on the adapter. Steghide 0.5.1 is already installed in Isaac's WSL Ubuntu; stegseek is in Ubuntu's package list but not installed |
 | 2026-11-26 | New Step 33, "Progress report", at Isaac's request: the report shows every step taken and its outcome (Isaac's example: `Base64 Decode: Nothing spotted`). It sits in Phase 8 with the other output steps but is done now, before Step 26, because every later step will report itself through it. Phase 8's other steps moved up one number (Save and export is now Step 34) |
+| 2026-11-27 | New rule under "Changing the plan": a step done early keeps its number, and branches merge in the order they were built (Isaac's choice), so main gets Steps 20, 21, 25, 33 in that order |
 
 ## 10. Where the old build did each thing
 
