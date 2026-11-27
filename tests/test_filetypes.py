@@ -57,7 +57,7 @@ class BrokenHeader(unittest.TestCase):
         self.assertIn(f"[~] repaired copy: {repaired_name}", report[name])
         self.assertIn("[*] saved: ", report[name])
         # the repaired copy is scanned as its own block, and now it is recognised
-        self.assertIn(f"[*] {description}", report[repaired_name])
+        self.assertIn(f"File type: {description}", report[repaired_name])
         self.assertIn(f"found inside: {sample(name)}, header repaired", report[repaired_name])
         # and it was really written to disk, beside the original, with the right first bytes
         self.assertTrue(saved.read_bytes().startswith(good_start))

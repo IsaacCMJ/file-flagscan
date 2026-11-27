@@ -38,10 +38,19 @@ def run(*args):
 
 
 def blocks(output):
-    """Split a report into {file name: that file's block of text}."""
-    result = {}
-    for block in output.split("\n\n"):
-        if block.startswith("["):
-            header = block.splitlines()[0]
-            result[Path(header[1:header.index("]")]).name] = block
+    """Split a report into {file name: that file's block of text}.
+
+    A block starts at a line that begins with "[" (the file's name) and takes in every indented
+    line and blank line after it. The next unindented line (another block, or the summary) ends it.
+    """
+    result, name, lines = {}, None, []
+    for line in output.splitlines() + ["end"]:
+        if name is not None and (not line or line.startswith(" ")):
+            lines.append(line)
+            continue
+        if name is not None:
+            result[name] = "\n".join(lines).rstrip("\n")
+            name = None
+        if line.startswith("[") and "]" in line:
+            name, lines = Path(line[1:line.index("]")]).name, [line]
     return result

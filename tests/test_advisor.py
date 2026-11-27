@@ -35,7 +35,7 @@ class EmptyFile(unittest.TestCase):
         _, out, _ = run("sample", sample("empty.dat"))
         block = blocks(out)["empty.dat"]
         self.assertIn("The file is empty", block)
-        self.assertNotIn("strings", block)
+        self.assertNotIn("strings", block.split("Suggested next actions:")[1], "no advice that needs content")
 
 
 class FlagFound(unittest.TestCase):

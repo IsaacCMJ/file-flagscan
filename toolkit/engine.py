@@ -5,13 +5,21 @@ type in the config, runs them in that order, and puts any new data they find bac
 Three things stop it running forever: data already seen is skipped, data nested too deep is not
 followed, and there is a cap on how many things one scan may examine.
 Last, the advisor decides which next actions to show for each target.
+
+Progress: every check that runs leaves a step line saying what it did ("Flag search: nothing
+spotted"). A check may write its own (the decode check writes one per decoder); for the others
+the engine works one out from what they found. Each line is handed to `progress` the moment
+its check finishes, so the report can show it live.
 """
 import hashlib
 from collections import deque
 
 from .advisor import advise
+from .checks import default_title
 from .filetype import identify
 from .model import Finding, Kind
+
+READABLE = "readable: "   # how the decoders' readable results start, whichever check ran them
 
 DEFAULT_LIMITS = {"depth": 10, "targets": 200}
 
@@ -48,10 +56,29 @@ def _each_once(findings):
     return kept
 
 
-def run_checks(target, names, checks, context, type_key=None):
+def outcome(found):
+    """What a check did, in a few words, for a check that doesn't say itself: worked out from what it
+    found, the most important thing first."""
+    kinds = [finding.kind for finding in found]
+    flags = kinds.count(Kind.FLAG)
+    if flags:
+        return "flag found" if flags == 1 else f"{flags} flags found"
+    if Kind.WARNING in kinds:
+        return "something looks wrong (see below)"
+    if Kind.DATA in kinds:
+        return "found something inside (see below)"
+    if any(finding.kind is Kind.NOTE and finding.message.startswith(READABLE) for finding in found):
+        return "readable text found (see below)"
+    if Kind.NOTE in kinds or Kind.SAVED in kinds:
+        return "nothing spotted (details below)"
+    return "nothing spotted"
+
+
+def run_checks(target, names, checks, context, type_key=None, progress=None):
     """Run the named checks on one target, in order. A check that crashes becomes a warning.
 
     A check that declares file types is skipped for any other type, so one list can serve every file.
+    Each check that runs leaves step lines; they are passed to `progress.step` as soon as it finishes.
     """
     findings, ran = [], []
     for name in names:
@@ -59,21 +86,40 @@ def run_checks(target, names, checks, context, type_key=None):
             findings.append(Finding(Kind.WARNING, f"the config names a check that doesn't exist: {name}", check="engine"))
             continue
         if checks[name].types and type_key not in checks[name].types:
-            continue
+            continue   # not shown as a step: a PNG check has nothing to do with a text file
+        title = checks[name].title or default_title(name)
         if name in target.skip_checks:
+            steps = [Finding(Kind.STEP, f"{title}: skipped: already done on the file this came from", check=name)]
+            findings += steps
+            if progress is not None:
+                progress.step(target, steps[0])
             continue
         try:
-            findings.extend(checks[name].run(target, context))
+            found = list(checks[name].run(target, context))
             ran.append(name)
+            steps = [finding for finding in found if finding.kind is Kind.STEP]
+            if not steps:
+                steps = [Finding(Kind.STEP, f"{title}: {outcome(found)}", check=name)]
+                found += steps
         except Exception as problem:  # one broken check must not end the scan
-            findings.append(Finding(Kind.WARNING, f"the check {name} crashed: {type(problem).__name__}: {problem}",
-                                    check="engine"))
+            found = [Finding(Kind.WARNING, f"the check {name} crashed: {type(problem).__name__}: {problem}",
+                             check="engine")]
+            steps = [Finding(Kind.STEP, f"{title}: crashed (see below)", check=name)]
+            found += steps
+        findings += found
+        if progress is not None:
+            for line in steps:
+                progress.step(target, line)
     target.checks_run = tuple(ran)   # the advisor uses this to drop advice the tool already carried out
     return _each_once(findings)
 
 
-def scan(first, context, checks, profile="quick"):
-    """Scan one target and everything found inside it. Yields (target, findings) one at a time."""
+def scan(first, context, checks, profile="quick", progress=None):
+    """Scan one target and everything found inside it. Yields (target, findings) one at a time.
+
+    `progress`, if given, hears about each target as it starts (progress.begin) and each step as
+    it finishes (progress.step), so a report can follow along live.
+    """
     limits = {**DEFAULT_LIMITS, **context.config.get("limits", {})}
     queue = deque([first])
     seen = {hashlib.sha1(first.data).digest()}
@@ -81,8 +127,11 @@ def scan(first, context, checks, profile="quick"):
     while queue:
         target = queue.popleft()
         examined += 1
+        if progress is not None:
+            progress.begin(target)
         type_key, _ = identify(target.data)
-        findings = run_checks(target, sequence_for(type_key, profile, context.config), checks, context, type_key)
+        findings = run_checks(target, sequence_for(type_key, profile, context.config), checks, context, type_key,
+                              progress)
         for finding in list(findings):
             child = finding.data if finding.kind is Kind.DATA else None
             if child is None:

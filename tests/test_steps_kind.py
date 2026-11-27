@@ -9,9 +9,16 @@ from toolkit.report import TerminalReporter
 
 class StepKind(unittest.TestCase):
     def test_the_reporter_does_not_list_steps_among_the_findings(self):
+        # since the report itself (Step 33) a step is a progress line: no symbol, above the findings
         stream = io.StringIO()
         TerminalReporter(stream).file(Target("f.txt", b""), [Finding(Kind.STEP, "Base64 Decode: not base64"),
                                                               Finding(Kind.NOTE, "a note")])
+        self.assertEqual(stream.getvalue().splitlines()[2:], ["  Base64 Decode: not base64", "", "  [*] a note"])
+
+    def test_quiet_leaves_the_steps_out(self):
+        stream = io.StringIO()
+        TerminalReporter(stream, show_steps=False).file(Target("f.txt", b""), [
+            Finding(Kind.STEP, "Base64 Decode: not base64"), Finding(Kind.NOTE, "a note")])
         self.assertNotIn("Base64 Decode", stream.getvalue())
         self.assertIn("[*] a note", stream.getvalue())
 

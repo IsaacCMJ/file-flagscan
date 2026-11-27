@@ -57,14 +57,15 @@ class InTheReport(unittest.TestCase):
         _, out, _ = run("sample", sample("base64.txt"))
         self.assertNotIn("readable string", out)
 
-    def test_a_binary_with_no_strings_says_nothing_about_strings(self):
+    def test_a_binary_with_no_strings_says_so_in_its_step_only(self):
         import tempfile
         from pathlib import Path
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "blank.dat"
             path.write_bytes(make_samples.unreadable(500))
             _, out, _ = run("sample", path)
-        self.assertNotIn("readable string", out)
+        self.assertIn("  Strings: no readable strings (6 or more readable characters in a row)\n", out)
+        self.assertNotIn("[*] 0 readable strings", out)
 
 
 class DecodeLimit(unittest.TestCase):

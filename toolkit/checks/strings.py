@@ -9,7 +9,7 @@ import re
 from ..decoding import DEFAULT_CHAIN, known_starts, pieces, search
 from ..filetype import identify
 from ..model import Finding, Kind
-from . import check
+from . import check, step
 from .decode import CHAIN_PENALTY, DEFAULT_READABLE, _preview
 from .flag_search import flag_pattern
 
@@ -34,10 +34,11 @@ def extract_strings(data):
 @check("strings", about="Pulls readable text out of a binary file (plain and UTF-16) and runs it through the decoders")
 def strings(target, context):
     if identify(target.data)[0] == "text":
-        return []   # a text file is all one string; the decode check handles it
+        # a text file is all one string; the decode check handles it
+        return [step("strings", "skipped: the file is text, which Decode reads whole")]
     found = extract_strings(target.data)
     if not found:
-        return []
+        return [step("strings", f"no readable strings ({SHORTEST} or more readable characters in a row)")]
     wide = sum(1 for _, _, is_utf16 in found if is_utf16)
     count = f"{len(found):,} readable string{'s' if len(found) != 1 else ''}"
     findings = [Finding(Kind.NOTE, count + (f", {wide:,} of them UTF-16" if wide else ""), check="strings")]

@@ -29,7 +29,7 @@ import struct
 import zlib
 
 from ..model import Finding, Kind, Target
-from . import check
+from . import check, step
 from .pixel_bits import _png_with_checksum_fixed
 from .png_size import real_size
 
@@ -66,25 +66,27 @@ def one_colour(plane):
 
 
 def _open(target):
-    """(picture, None), or (None, a finding that says why the planes aren't drawn here)."""
+    """(picture, []), or (None, the step and note that say why the planes aren't drawn here)."""
     data = target.data
     if data[12:16] == b"IHDR" and len(data) >= 33 and zlib.crc32(data[12:29]) != struct.unpack(">I", data[29:33])[0]:
         if real_size(data[16:29], struct.unpack(">I", data[29:33])[0]):
             # the png_size check makes a copy with the real size, and that copy gets this check
-            return None, Finding(Kind.NOTE, "bit planes are saved for the repaired copy, which has the real size",
-                                 check="bit_planes")
+            return None, [step("bit_planes", "skipped here: they are saved for the repaired copy with the real size"),
+                          Finding(Kind.NOTE, "bit planes are saved for the repaired copy, which has the real size",
+                                  check="bit_planes")]
         data = _png_with_checksum_fixed(data)   # Pillow refuses a wrong IHDR checksum
     try:
         picture = Image.open(io.BytesIO(data))
         picture.load()
     except Exception as problem:   # damaged, cut short, or a layout Pillow doesn't know
         reason = str(problem).split(" <")[0] or type(problem).__name__
-        return None, Finding(Kind.NOTE, f"bit planes not saved: Pillow couldn't read the pixels ({reason})",
-                             check="bit_planes")
+        return None, [step("bit_planes", "skipped: Pillow couldn't read the pixels (see below)"),
+                      Finding(Kind.NOTE, f"bit planes not saved: Pillow couldn't read the pixels ({reason})",
+                              check="bit_planes")]
     if picture.mode not in ("L", "LA", "RGB", "RGBA"):
         has_alpha = "A" in picture.getbands() or (picture.mode == "P" and "transparency" in picture.info)
         picture = picture.convert("RGBA" if has_alpha else "RGB")
-    return picture, None
+    return picture, []
 
 
 def _png(plane, scale):
@@ -100,11 +102,12 @@ def _png(plane, scale):
        "any that look drawn on", types=("png", "bmp"), needs=("Pillow",))
 def bit_planes(target, context):
     if Image is None:
-        return [Finding(Kind.NOTE, "bit planes skipped: drawing them needs Pillow. "
+        return [step("bit_planes", "skipped: Pillow is not installed"),
+                Finding(Kind.NOTE, "bit planes skipped: drawing them needs Pillow. "
                         "Install it with: python -m pip install pillow", check="bit_planes")]
     picture, problem = _open(target)
     if problem:
-        return [problem]
+        return problem
 
     limit = context.config.get("limits", {}).get("plane_pixels", DEFAULT_PLANE_PIXELS)
     width, height = picture.size

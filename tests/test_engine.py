@@ -32,7 +32,7 @@ class Sequence(unittest.TestCase):
 
     def messages(self, settings, data=b"anything"):
         (_, findings), = scan(Target("f", data), self.CHECKS, settings)
-        return [finding.message for finding in findings]
+        return [finding.message for finding in findings if finding.kind is not Kind.STEP]   # steps: test_progress
 
     def test_config_order_is_run_order(self):
         self.assertEqual(self.messages(config(["a", "b"])), ["a ran", "b ran"])
@@ -116,6 +116,7 @@ class Crashes(unittest.TestCase):
 
         checks = {"broken": make_check("broken", broken), "after": make_check("after", note("after ran"))}
         (_, findings), = scan(Target("f", b"x"), checks, config(["broken", "after"]))
+        findings = [finding for finding in findings if finding.kind is not Kind.STEP]
         self.assertEqual(findings[0].kind, Kind.WARNING)
         self.assertIn("the check broken crashed: ValueError: boom", findings[0].message)
         self.assertEqual(findings[1].message, "after ran")

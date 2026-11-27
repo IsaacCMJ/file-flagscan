@@ -1,4 +1,10 @@
-"""The terminal reporter: turns Findings into what you see. Nothing else prints results."""
+"""The terminal reporter: turns Findings into what you see. Nothing else prints results.
+
+Every file gets a block. The block opens the moment its scan starts (the file's name and size),
+then shows a line for each step as soon as that step finishes ("Base64 Decode: not base64"), so
+a long scan shows how far it has got. When the file is done, the findings follow in the order
+they were found, and last the next actions as a numbered to-do list.
+"""
 import os
 import sys
 
@@ -6,6 +12,8 @@ from .model import Kind
 
 SYMBOLS = {Kind.FLAG: "[+]", Kind.WARNING: "[!]", Kind.NOTE: "[*]", Kind.DATA: "[~]", Kind.NEXT: "[>]"}
 COLOURS = {Kind.FLAG: "92", Kind.WARNING: "93"}  # ANSI colour codes: bright green, bright yellow
+NOT_LISTED = (Kind.NEXT, Kind.SAVED, Kind.STEP)  # next actions come last; saved files are summed up by the
+                                                 # command line; steps were shown as the scan went
 
 
 def _plural(count, word):
@@ -23,8 +31,23 @@ def _source(finding):
     return ""
 
 
+def _outcome(step):
+    """What a step line says happened: "not base64" in "Base64 Decode: not base64"."""
+    return step.message.split(": ", 1)[-1]
+
+
+def _step_colour(step):
+    """A step line that found a flag is painted like a flag, one that hit trouble like a warning."""
+    result = _outcome(step)
+    if result == "flag found" or result.endswith(" flags found"):
+        return Kind.FLAG
+    if result.startswith(("something looks wrong", "crashed")):
+        return Kind.WARNING
+    return Kind.STEP
+
+
 class TerminalReporter:
-    def __init__(self, stream=None):
+    def __init__(self, stream=None, show_steps=True):
         self.out = stream or sys.stdout
         # Colour only when a person is watching: piped or saved output stays plain text.
         self.colour = self.out.isatty()
@@ -32,11 +55,14 @@ class TerminalReporter:
             os.system("")  # switches an old-style Windows console into ANSI mode so colour codes work
         if hasattr(self.out, "reconfigure"):
             self.out.reconfigure(errors="replace")  # a character the console can't show becomes "?", not a crash
+        self.show_steps = show_steps   # False with --quiet: the findings only
         self.files = 0
         self.flags = set()   # each different flag counts once, however many blocks show it
+        self.current = None  # the target whose block is open
+        self.shown = []      # the step lines of that block so far
 
     def _say(self, text=""):
-        print(text, file=self.out)
+        print(text, file=self.out, flush=True)   # flush: each line appears the moment it is ready
 
     def _paint(self, kind, text):
         code = COLOURS.get(kind)
@@ -47,31 +73,55 @@ class TerminalReporter:
         if tools_line:
             self._say(tools_line)
 
-    def file(self, target, findings):
-        """One block: the file, its findings in the order found, then the next actions as a to-do list."""
+    def begin(self, target):
+        """Open a target's block: its name and size, and where it was found. Shown as its scan starts."""
         if target.depth == 0:
             self.files += 1  # things found inside a file get a block too, but aren't counted as files
+        self.current, self.shown = target, []
         self._say()
         self._say(f"[{target.name}] {len(target.data):,} bytes")
         if target.origin:
             self._say(f"  found inside: {target.origin}")
-        if not findings:
+
+    def step(self, target, finding):
+        """One step of the scan finished: show what it did straight away."""
+        if target is not self.current:
+            self.begin(target)
+        self.shown.append(finding)
+        if self.show_steps:
+            self._say("  " + self._paint(_step_colour(finding), finding.message))
+
+    def file(self, target, findings):
+        """Finish a target's block: its findings in the order found, then the next actions as a to-do list."""
+        if target is not self.current:
+            self.begin(target)
+        if not self.shown:   # nobody passed the steps on as they happened, so show them now
+            for finding in findings:
+                if finding.kind is Kind.STEP:
+                    self.step(target, finding)
+        # a note that only repeats what its check's step line already said is left out (the file type)
+        said = {(line.check, _outcome(line)) for line in self.shown} if self.show_steps else set()
+        listed = [finding for finding in findings if finding.kind not in NOT_LISTED
+                  and not (finding.kind is Kind.NOTE and (finding.check, finding.message) in said
+                           and not _source(finding))]
+        actions = [finding for finding in findings if finding.kind is Kind.NEXT]
+        progress_shown = self.show_steps and self.shown
+        if progress_shown and (listed or actions):
+            self._say()   # a blank line between the progress and the results
+        if not progress_shown and not listed and not actions:
             self._say("  nothing found")
-        for finding in findings:
-            if finding.kind in (Kind.NEXT, Kind.SAVED, Kind.STEP):
-                continue   # next actions come last; saved files are summed up by the command line;
-                           # steps are shown as progress, not among the findings
+        for finding in listed:
             if finding.kind is Kind.FLAG:
                 self.flags.add(finding.message)
             self._say("  " + self._paint(finding.kind, f"{SYMBOLS[finding.kind]} {finding.message}"))
             source = _source(finding)
             if source:
                 self._say("      " + source)
-        actions = [finding for finding in findings if finding.kind is Kind.NEXT]
         if actions:
             self._say(f"  {SYMBOLS[Kind.NEXT]} Suggested next actions:")
             for number, action in enumerate(actions, 1):
                 self._say(f"      {number}. {action.message}")
+        self.current = None
 
     def summary(self):
         flags = _plural(len(self.flags), "flag") if self.flags else "no flags"

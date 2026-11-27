@@ -103,7 +103,7 @@ class FileType(unittest.TestCase):
         report = blocks(out)
         for s in make_samples.SAMPLES:
             with self.subTest(sample=s.name, why=s.about):
-                self.assertIn(f"[*] {s.type}\n", report[s.name] + "\n")
+                self.assertIn(f"  File type: {s.type}\n", report[s.name] + "\n")
 
     def test_each_type_gets_its_own_actions(self):
         _, out, _ = run(PREFIX, sample("picture.png"), sample("photo.jpg"))
@@ -181,7 +181,8 @@ class Registry(unittest.TestCase):
             checks.REGISTRY.pop("throwaway", None)
             sys.modules.pop("toolkit.checks.throwaway_for_test", None)
         self.assertIn("throwaway", listing)
-        self.assertEqual([finding.message for finding in findings], ["the throwaway check ran"])
+        self.assertEqual([finding.message for finding in findings if finding.kind is not Kind.STEP],
+                         ["the throwaway check ran"])
 
 
 if __name__ == "__main__":

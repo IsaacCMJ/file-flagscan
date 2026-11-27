@@ -69,7 +69,7 @@ def _summary(chunks):
 
 
 @check("png_chunks", about="Walks a PNG's chunks: text comments, made-up chunks, and checksums that show editing",
-       types=("png",))
+       types=("png",), title="PNG chunks")
 def png_chunks(target, context):
     chunks, stopped_at = read_chunks(target.data)
     stem = os.path.basename(target.name).rsplit(".", 1)[0]
