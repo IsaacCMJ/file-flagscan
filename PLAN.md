@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Phase 6 started early: Step 25 done, Step 26 (steghide) is next, then back to Step 22 · **Version:** v0.3 on main, plus Steps 18 and 19 (Steps 20, 21 and 25 wait on their branches) · **Last updated:** 2026-11-26
+> **Status:** Step 33 (progress report, Isaac's design) is being done now, ahead of Step 26 (steghide) · **Version:** v0.3 on main, plus Steps 18 and 19 (Steps 20, 21 and 25 wait on their branches) · **Last updated:** 2026-11-26
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -317,8 +317,9 @@ CyberChef (Step 30) needs Node.js 24 or newer: the `cyberchef` package (11.6.0, 
 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
-| ☐ | 33. Save and export | An option that saves extracted files; a JSON report | Folder layout; what the report holds | The option produces the files. The JSON lists every finding |
-| ☐ | 34. Ease of use | No-argument mode (paste or drag a file in); install as a `flagscan` command | What the no-argument mode asks | `flagscan hkcert26 file.png` works from any folder |
+| ☐ | 33. Progress report | Report every step the tool takes on each file, with its outcome, like a progress bar: `Base64 Decode: Nothing spotted`, `Hex Decode: Nothing spotted`. Silence today can mean "checked, nothing there" or "never tried"; this makes the difference visible | How it looks; live or at the end; each check or also each decoder; how outcomes are worded | A text file shows a line for each decoder tried, including the ones that found nothing. A slow scan shows how far it has got |
+| ☐ | 34. Save and export | An option that saves extracted files; a JSON report | Folder layout; what the report holds | The option produces the files. The JSON lists every finding |
+| ☐ | 35. Ease of use | No-argument mode (paste or drag a file in); install as a `flagscan` command | What the no-argument mode asks | `flagscan hkcert26 file.png` works from any folder |
 
 ## 6. Upgrade recipes
 
@@ -477,6 +478,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-11 | New Step 29, "Network captures" (Wireshark / tshark), added to the end of Phase 6 at Isaac's request. The steps of Phases 7 and 8 moved up one number (Images to PDF is now Step 30) |
 | 2026-11-26 | New Step 30, "CyberChef", added at the end of Phase 6 at Isaac's request. The steps of Phases 7 and 8 moved up one number (Images to PDF is now Step 31) |
 | 2026-11-26 | Order change: after Step 21 comes Step 25 (tool adapter), then Step 26 (steghide), then back to Step 22. Isaac: steghide "should be rlly rlly useful for jpeg", and Step 22's choice between building a wider pixel scan and wrapping zsteg also depends on the adapter. Steghide 0.5.1 is already installed in Isaac's WSL Ubuntu; stegseek is in Ubuntu's package list but not installed |
+| 2026-11-26 | New Step 33, "Progress report", at Isaac's request: the report shows every step taken and its outcome (Isaac's example: `Base64 Decode: Nothing spotted`). It sits in Phase 8 with the other output steps but is done now, before Step 26, because every later step will report itself through it. Phase 8's other steps moved up one number (Save and export is now Step 34) |
 
 ## 10. Where the old build did each thing
 
