@@ -18,6 +18,7 @@ usage:   python flagscan.py <flag prefix> <file> [more files]
 example: python flagscan.py hkcert26 chall.png notes.txt
          python flagscan.py hkcert26 chall.png --profile full
          python flagscan.py hkcert26 --text 'aGtjZXJ0MjZ7...'     scans text you paste, no file needed
+         python flagscan.py hkcert26 chall.png --quiet     shows only the findings, not each step as it runs
          python flagscan.py --list        shows every check and next-move rule
          python flagscan.py --tools       shows which outside tools (steghide, zsteg...) are installed
 
@@ -164,6 +165,7 @@ def main(argv=None):
     parser.add_argument("--tools", action="store_true")
     parser.add_argument("--profile", default="quick")
     parser.add_argument("--text")
+    parser.add_argument("-q", "--quiet", action="store_true")  # no step-by-step progress lines
     parser.add_argument("prefix", nargs="?")
     parser.add_argument("files", nargs="*")
     try:
@@ -191,7 +193,7 @@ def main(argv=None):
         return 2
 
     checks = load_checks()
-    reporter = TerminalReporter()
+    reporter = TerminalReporter(show_steps=not args.quiet)
     reporter.start(args.prefix, tools_line())
     for path in args.files:
         try:
@@ -204,11 +206,11 @@ def main(argv=None):
         if args.demo:
             reporter.file(target, demo_findings(target, args.prefix))
             continue
-        for examined, findings in scan(target, context, checks, args.profile):
+        for examined, findings in scan(target, context, checks, args.profile, progress=reporter):
             reporter.file(examined, save_found_files(findings, os.path.dirname(path)))
     if args.text is not None:
         typed = Target(name="text you typed", data=args.text.encode("utf-8"))
-        for examined, findings in scan(typed, context, checks, args.profile):
+        for examined, findings in scan(typed, context, checks, args.profile, progress=reporter):
             reporter.file(examined, save_found_files(findings, ""))
     reporter.summary()
     return 0

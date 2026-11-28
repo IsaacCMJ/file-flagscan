@@ -77,7 +77,7 @@ class InTheReport(unittest.TestCase):
         report = blocks(out)
         self.assertIn("[!] made-up chunk seCr", report["png_made_up_chunk.png"])
         self.assertIn("[~] the chunk's contents: png_made_up_chunk_chunk_seCr.zip", report["png_made_up_chunk.png"])
-        self.assertIn("[*] ZIP archive", report["png_made_up_chunk_chunk_seCr.zip"])
+        self.assertIn("File type: ZIP archive", report["png_made_up_chunk_chunk_seCr.zip"])
         self.assertIn("[+] sample{in_a_made_up_chunk}", report["hidden.txt"])
 
     def test_edited_chunk(self):
@@ -129,7 +129,7 @@ class EditedSize(unittest.TestCase):
         from toolkit.checks import load_checks
         from toolkit.model import Context, Target
         findings = load_checks()["png_size"].run(Target("ok.png", make_samples.png_bytes()), Context("sample", {}))
-        self.assertEqual(findings, [])
+        self.assertEqual([(f.kind, f.message) for f in findings], [(Kind.STEP, "PNG size: the size matches its checksum")])
 
     def test_search_is_quick(self):
         started = time.perf_counter()
@@ -172,8 +172,9 @@ class WithoutPillow(unittest.TestCase):
         context = Context(prefix="sample", config={})
         with mock.patch.object(pixel_bits, "Image", None):
             findings = load_checks()["pixel_bits"].run(Target("a.png", make_samples.png_bytes()), context)
-        self.assertEqual(len(findings), 1)
-        self.assertIn("pixel bits skipped: reading pixels needs Pillow", findings[0].message)
+        self.assertEqual(len(findings), 2)
+        self.assertEqual(findings[0].message, "Pixel bits: skipped: Pillow is not installed")
+        self.assertIn("pixel bits skipped: reading pixels needs Pillow", findings[1].message)
 
     def test_list_says_it_needs_pillow(self):
         _, out, _ = run("--list")
@@ -185,7 +186,8 @@ class WithoutPillow(unittest.TestCase):
         with mock.patch.object(bit_planes, "Image", None):
             findings = load_checks()["bit_planes"].run(Target("a.png", make_samples.png_bytes()), context)
         self.assertEqual([f.message for f in findings],
-                         ["bit planes skipped: drawing them needs Pillow. Install it with: python -m pip install pillow"])
+                         ["Bit planes: skipped: Pillow is not installed",
+                          "bit planes skipped: drawing them needs Pillow. Install it with: python -m pip install pillow"])
 
 
 @unittest.skipUnless(HAS_PILLOW, "needs Pillow")

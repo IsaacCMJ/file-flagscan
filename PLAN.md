@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Phase 6 started early: Step 25 done, Step 26 (steghide) is next, then back to Step 22 · **Version:** v0.3 on main, plus Steps 18 and 19 (Steps 20, 21 and 25 wait on their branches) · **Last updated:** 2026-11-26
+> **Status:** Step 33 done, ahead of its phase; Step 26 (steghide) is next, then back to Step 22 · **Version:** v0.3 on main, plus Steps 18 and 19 (Steps 20, 21, 25 and 33 wait on their branches, to be merged in that order) · **Last updated:** 2026-11-27
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -55,13 +55,16 @@ Claude explains, builds exactly what was decided, tests it, and keeps this file 
 
 **Changing the plan.** Any step can be reordered, split, merged, dropped or rewritten. Isaac says
 what should change. Claude updates this file first, notes it in the change log (section 9), and then
-work continues. Two things keep changes cheap:
+work continues. Three things keep changes cheap:
 
 - **Only Phase 1 has a fixed order.** Every later phase depends on Phase 1 alone (exceptions are
   marked "needs"), so later phases can be done in any order, or skipped.
 - **Detail is filled in late.** Phase 1 is detailed now. Later phases are one line per step and get
   their detail in the Brief when we reach them. Detailed plans for far-off steps go stale, so we
   don't write them early.
+- **A step done early keeps its number.** A number is the step's place in the plan, not when it was
+  built, and branches are merged in the order they were built. Steps 25 and 33 were built before
+  22 to 24, so they merge as 20, 21, 25, 33, and main's gaps fill in later (Isaac's choice, 2026-11-27).
 
 **End of each phase:** run the tool on a few real challenge files you've already played. Anything
 it missed goes to the Backlog. Then the version number goes up.
@@ -80,11 +83,11 @@ flag prefix + files --> Target --> Engine --> Sequence (from config) --> Checks 
 | Part | Its one job | What this makes easy later |
 |---|---|---|
 | **Target** | The thing being examined: its bytes, a name, and how we got to it. A file you passed in and a file found inside another file are both Targets | New kinds of input |
-| **Check** | One trick per file in `checks/`. Takes a Target (plus the run's context: flag prefix and config), returns Findings. Doesn't print, doesn't write files, doesn't call other checks | Adding a trick means adding one file |
-| **Finding** | What a check reports: a flag, a note, a warning, a next action, new data to examine, or a file to save without examining it (since Step 21) | New output formats; following data inside data |
+| **Check** | One trick per file in `checks/`. Takes a Target (plus the run's context: flag prefix and config), returns Findings. Doesn't print, doesn't write files, doesn't call other checks. May declare a title, its name in the progress report (since Step 33) | Adding a trick means adding one file |
+| **Finding** | What a check reports: a flag, a note, a warning, a next action, new data to examine, a file to save without examining it (since Step 21), or a step: what one step of the scan did, shown as progress (since Step 33) | New output formats; following data inside data |
 | **Sequence** | A list in the config file: which checks run for which kind of file, in what order, per profile (quick / full) | Changing the search order without touching code |
 | **Engine** | The only loop. Takes Targets from a queue, runs their sequence, queues any new data, skips repeats, enforces limits. If a check crashes, it reports that and carries on | A broken new check can't break a scan |
-| **Reporter** | Turns Findings into output, one block per file | Terminal now; JSON or HTML later |
+| **Reporter** | Turns Findings into output, one block per file: a line for each step as it finishes (since Step 33), then the findings, then the next actions | Terminal now; JSON or HTML later |
 | **Tool adapter** | The only place that runs outside programs (steghide, zsteg, Sleuth Kit). Knows whether a tool is installed and how to call it. If it's missing, the check reports "skipped" | Windows or WSL becomes one small file, and can change later |
 | **Config** (`flagscan.toml`) | Next actions for each file type, sequences, limits. (The flag prefix comes from the command line) | Changing the advice or the search order is a text edit |
 | **Samples + tests** | Every check has a sample file with a known flag, and a test that says "this sample must give this flag" | Every change is checked against everything built before |
@@ -317,8 +320,12 @@ CyberChef (Step 30) needs Node.js 24 or newer: the `cyberchef` package (11.6.0, 
 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
-| ☐ | 33. Save and export | An option that saves extracted files; a JSON report | Folder layout; what the report holds | The option produces the files. The JSON lists every finding |
-| ☐ | 34. Ease of use | No-argument mode (paste or drag a file in); install as a `flagscan` command | What the no-argument mode asks | `flagscan hkcert26 file.png` works from any folder |
+| ☑ | 33. Progress report | Report every step the tool takes on each file, with its outcome, like a progress bar: `Base64 Decode: Nothing spotted`, `Hex Decode: Nothing spotted`. Silence today can mean "checked, nothing there" or "never tried"; this makes the difference visible | How it looks; live or at the end; each check or also each decoder; how outcomes are worded | A text file shows a line for each decoder tried, including the ones that found nothing. A slow scan shows how far it has got |
+| ☐ | 34. Save and export | An option that saves extracted files; a JSON report | Folder layout; what the report holds | The option produces the files. The JSON lists every finding |
+| ☐ | 35. Ease of use | No-argument mode (paste or drag a file in); install as a `flagscan` command | What the no-argument mode asks | `flagscan hkcert26 file.png` works from any folder |
+
+- **Step 33 decided (2026-11-26, by Isaac):** every step of the scan gets a plain line, `Name: outcome`, between the file's name and its findings. Each line appears live, the moment its step finishes. Every check gets a line, and the decode check gets one for each decoder, plus one for XOR on what the decoders produced. The wording says why: `not base64` (the text isn't), `decoded, nothing spotted` (it was, and nothing came of it), `skipped: <reason>` (it never ran, and why).
+  **Notes:** checks meant for another file type get no line. A check that doesn't write its own line gets one worked out from what it found: `flag found` (or `2 flags found`), `something looks wrong (see below)`, `found something inside (see below)`, `readable text found (see below)`, `nothing spotted (details below)` or `nothing spotted`. A check that skips writes its own reason: strings on a text file, XOR on a file over 64 KB or an empty one, the pixel checks without Pillow, the slow decoders (Reverse, Caesar / ROT13, ROT47, Atbash) on text over 20,000 characters, and a check already done on the file a piece came from. A crashed check's line says `crashed (see below)`. Flag lines are green and trouble yellow, like the findings. A file found inside another still gets its block after the whole parent block. The file type is now the first line (`File type: PNG image`) instead of the note `[*] PNG image`, and `--quiet` (`-q`) gives the old report, findings only. The decoders' lines arrive together when the decode check finishes, because the decoders work as one search (base64, then hex on the result, and so on), not one after another. On a 1.5 MB text file that is a single line (1.3 s in WSL), the report now shows that the four slow decoders and both XORs were skipped, which the old report never said.
 
 ## 6. Upgrade recipes
 
@@ -331,10 +338,11 @@ Run all tests.
 2. Add a sample that hides a flag with it. The test fails. That's the starting point.
 3. Write the check as one new file in `checks/`.
 4. Add its name to the sequence in the config.
-5. Run all tests. Tick and log.
+5. Its progress line is worked out from what it finds (`Title: flag found`, `Title: nothing spotted`). When it skips, or can say something more exact, it returns its own: `step("name", "skipped: <why>")`.
+6. Run all tests. Tick and log.
 
 **Wrap a new outside tool:** the recipe above, plus one adapter entry (how to detect the tool, how
-to call it). The check must report "skipped" when the tool is missing, and its test is marked
+to call it). The check must report "skipped" when the tool is missing (a step line saying so, as well as the adapter's note with the install command), and its test is marked
 "needs <tool>" so the suite still passes on a machine without it.
 
 **Change the search order, or add a profile:** edit the config only. Run the tests.
@@ -378,6 +386,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 - Report text that looks like the inside of a flag (symbol-words joined by underscores, such as `r0t_th1rteen`) as a possible flag when the prefix and braces are missing. Offered in Step 13; Isaac chose not to for now
 - Strings: a faster decoder search for binaries with thousands of strings (most of the time goes on XOR tries after rotations, which Isaac allowed in Step 12)
 - **Isaac's planned update (asked for on 2026-11-26; remind Isaac after Step 26):** besides decoding, encode the flag prefix in every encoding the tool knows and search a very large text for those encoded forms directly. That's much faster than decoding everything, like searching for known words. One thing to know when building it: base64 turns the same prefix into three different strings, depending on where in the text it starts, because base64 works in groups of 3 bytes
+- **Isaac's idea (2026-11-27): files with lots of files inside.** A concern for scans of such files. Isaac's idea, optional and to be worked out later: an option the user can switch on for a more detailed search on every subfile. What happens today, seen on `disko-1.dd.gz` (a 50 MB disk image): the hidden files check copies each file it finds from its signature to the end of the parent (`target.data[offset:]` in `checks/hidden_files.py`), not to that file's own end. The disk holds 631 signatures (439 PNG, 185 ELF, 3 zip, 3 gzip, 1 JPEG) and the first 20 are followed; the PNGs are 106 bytes to 15 KB, but each copy was about 47 MB, so the same stretch of disk was scanned 19 times (956 MB of copies in memory, 1 min 40 s in WSL). For later: `END_FINDERS` (used for data after the end, and by pixel bits) knows where PNG, JPEG, PDF and zip files end; ELF, gzip, 7-Zip, RAR, SQLite and GIF have no end marker
 
 ## 8. Decision log
 
@@ -464,6 +473,17 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-26 | Installed tools are shown by `--tools` and on a line at the top of every scan | Isaac's choice. Isaac wanted both: the full list on request, and a reminder on every scan | 25 |
 | 2026-11-26 | The adapter knows all eight tools the plan names | Isaac's choice. `--tools` shows the whole picture from the start; each tool still gets its own check in its own step | 25 |
 | 2026-11-26 | One outside program may run for at most 2 minutes | Isaac's choice. Room for slow jobs such as stegseek working through a big word list | 25 |
+| 2026-11-26 | A seventh kind of Finding, "step": what one step of the scan did (`Base64 Decode: not base64`), shown as progress and not among the findings. A check may also declare a title for the progress report (`PNG chunks`); without one, the title is made from its name | Needed for Isaac's progress report (Step 33): the decode check reports a line per decoder, and the reporter has to tell those lines from findings. It changes basic shapes, so it was committed on its own; no existing check had to change | 33 |
+| 2026-11-26 | Every step of the scan gets a plain line, `Name: outcome`, above the findings | Isaac's choice. Isaac's design: until now, silence could mean "checked, nothing there" or "never tried" | 33 |
+| 2026-11-26 | Each line appears live, the moment its step finishes | Isaac's choice. A slow scan shows how far it has got | 33 |
+| 2026-11-26 | Every check gets a line, and the decode check one for each decoder | Isaac's choice. Isaac's example named decoders (`Base64 Decode`, `Hex Decode`) | 33 |
+| 2026-11-26 | Outcomes say why: `not base64`, `decoded, nothing spotted`, `skipped: <reason>` | Isaac's choice. Tells "didn't apply" from "tried, nothing there" from "never ran" | 33 |
+| 2026-11-26 | Checks meant for another file type get no line | Claude's choice. The list shows what was done; a PNG check has nothing to do with a text file | 33 |
+| 2026-11-26 | A check without its own line gets one worked out from what it found; a check that skips writes its own reason | Claude's choice. Every existing check shows up without being rewritten, and a skip never reads as "nothing spotted" | 33 |
+| 2026-11-26 | The file type is shown once, as the first line, not again as a note | Claude's choice. The same fact twice in one block is noise | 33 |
+| 2026-11-26 | `--quiet` (`-q`) hides the step lines | Claude's choice. A text file now gets about 18 lines; the old short report stays one switch away. Easy to remove if Isaac doesn't want it | 33 |
+| 2026-11-27 | Step numbers stay as they are: a step done early keeps its number, and branches merge in the order they were built | Isaac's choice. Isaac first said merging 20, 21, 25, 33 skips what's in the middle; offered renumbering to build order, Isaac kept the numbers | 20, 21, 25, 33 |
+| 2026-11-27 | No fix now for found files being copied to the end of the file they're in (seen on a 50 MB disk image); the concern and an optional "detailed search on every subfile" option go to the Backlog | Isaac's choice. Optional, to be worked out later | 16 |
 
 ## 9. Plan change log
 
@@ -477,6 +497,8 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-11 | New Step 29, "Network captures" (Wireshark / tshark), added to the end of Phase 6 at Isaac's request. The steps of Phases 7 and 8 moved up one number (Images to PDF is now Step 30) |
 | 2026-11-26 | New Step 30, "CyberChef", added at the end of Phase 6 at Isaac's request. The steps of Phases 7 and 8 moved up one number (Images to PDF is now Step 31) |
 | 2026-11-26 | Order change: after Step 21 comes Step 25 (tool adapter), then Step 26 (steghide), then back to Step 22. Isaac: steghide "should be rlly rlly useful for jpeg", and Step 22's choice between building a wider pixel scan and wrapping zsteg also depends on the adapter. Steghide 0.5.1 is already installed in Isaac's WSL Ubuntu; stegseek is in Ubuntu's package list but not installed |
+| 2026-11-26 | New Step 33, "Progress report", at Isaac's request: the report shows every step taken and its outcome (Isaac's example: `Base64 Decode: Nothing spotted`). It sits in Phase 8 with the other output steps but is done now, before Step 26, because every later step will report itself through it. Phase 8's other steps moved up one number (Save and export is now Step 34) |
+| 2026-11-27 | New rule under "Changing the plan": a step done early keeps its number, and branches merge in the order they were built (Isaac's choice), so main gets Steps 20, 21, 25, 33 in that order |
 
 ## 10. Where the old build did each thing
 

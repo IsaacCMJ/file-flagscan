@@ -8,6 +8,8 @@ import pkgutil
 from dataclasses import dataclass
 from typing import Callable
 
+from ..model import Finding, Kind
+
 
 @dataclass
 class Check:
@@ -17,17 +19,29 @@ class Check:
     speed: str             # "fast" or "slow"
     needs: tuple           # outside tools or libraries it can't run without
     run: Callable          # the function itself: run(target, context) -> list of Findings
+    title: str = ""        # its name in the progress report, e.g. "PNG chunks"; made from `name` if not given
 
 
 REGISTRY: dict[str, Check] = {}
 
 
-def check(name, about, types=(), speed="fast", needs=()):
+def default_title(name):
+    """file_type -> "File type": the progress-report name of a check that doesn't give its own."""
+    return name.replace("_", " ").capitalize()
+
+
+def check(name, about, types=(), speed="fast", needs=(), title=None):
     """Put this on a function to register it as a check."""
     def register(function):
-        REGISTRY[name] = Check(name, about, tuple(types), speed, tuple(needs), function)
+        REGISTRY[name] = Check(name, about, tuple(types), speed, tuple(needs), function, title or default_title(name))
         return function
     return register
+
+
+def step(name, outcome):
+    """A progress line for a check that says for itself what it did, e.g. step("strings", "skipped: ...")."""
+    item = REGISTRY.get(name)
+    return Finding(Kind.STEP, f"{item.title if item else default_title(name)}: {outcome}", check=name)
 
 
 def load_checks():

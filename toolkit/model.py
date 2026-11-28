@@ -11,6 +11,7 @@ class Kind(Enum):
     NEXT = "next action"     # something you could do next
     DATA = "new data"        # new data to examine: a file found inside, decoded text
     SAVED = "saved file"     # a file to write to disk but not examine, such as a bit-plane picture
+    STEP = "step"            # what one step of the scan did, e.g. "Base64 Decode: not base64"; shown as progress
 
 
 @dataclass

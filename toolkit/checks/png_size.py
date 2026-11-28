@@ -10,7 +10,7 @@ import struct
 import zlib
 
 from ..model import Finding, Kind, Target
-from . import check
+from . import check, step
 
 MAX_SIZE = 10_000   # the largest width or height tried
 
@@ -33,16 +33,16 @@ def real_size(header, stored_checksum):
 
 
 @check("png_size", about="Recovers a PNG's real width and height from the IHDR checksum, and saves a repaired copy",
-       types=("png",))
+       types=("png",), title="PNG size")
 def png_size(target, context):
     data = target.data
     # IHDR is always the first chunk: 4 bytes of length, "IHDR", 13 bytes of header, 4 of checksum
     if data[12:16] != b"IHDR" or len(data) < 33:
-        return []
+        return [step("png_size", "skipped: the IHDR chunk isn't where it should be")]
     header = data[16:29]
     stored = struct.unpack(">I", data[29:33])[0]
     if zlib.crc32(b"IHDR" + header) == stored:
-        return []   # the size is what it was made with
+        return [step("png_size", "the size matches its checksum")]   # the size is what it was made with
 
     width, height = struct.unpack(">II", header[:8])
     found = real_size(header, stored)

@@ -30,7 +30,7 @@ import zlib
 
 from ..filetype import identify
 from ..model import Finding, Kind, Target
-from . import check
+from . import check, step
 from .decode import _preview, decode_findings
 from .flag_search import flag_pattern
 from .hidden_files import END_FINDERS
@@ -121,13 +121,15 @@ def _png_with_checksum_fixed(data):
        types=("png", "bmp"), needs=("Pillow",))
 def pixel_bits(target, context):
     if Image is None:
-        return [Finding(Kind.NOTE, "pixel bits skipped: reading pixels needs Pillow. "
+        return [step("pixel_bits", "skipped: Pillow is not installed"),
+                Finding(Kind.NOTE, "pixel bits skipped: reading pixels needs Pillow. "
                         "Install it with: python -m pip install pillow", check="pixel_bits")]
     data = target.data
     if data[12:16] == b"IHDR" and len(data) >= 33 and zlib.crc32(data[12:29]) != struct.unpack(">I", data[29:33])[0]:
         if real_size(data[16:29], struct.unpack(">I", data[29:33])[0]):
             # the png_size check makes a copy with the real size, and that copy gets this check
-            return [Finding(Kind.NOTE, "pixel bits are read on the repaired copy, which has the real size",
+            return [step("pixel_bits", "skipped here: the repaired copy with the real size is read instead"),
+                    Finding(Kind.NOTE, "pixel bits are read on the repaired copy, which has the real size",
                             check="pixel_bits")]
         data = _png_with_checksum_fixed(data)
 
@@ -136,7 +138,8 @@ def pixel_bits(target, context):
         picture.load()
     except Exception as problem:   # damaged, cut short, or a layout Pillow doesn't know
         reason = str(problem).split(" <")[0] or type(problem).__name__
-        return [Finding(Kind.NOTE, f"pixel bits not checked: Pillow couldn't read the pixels ({reason})",
+        return [step("pixel_bits", "skipped: Pillow couldn't read the pixels (see below)"),
+                Finding(Kind.NOTE, f"pixel bits not checked: Pillow couldn't read the pixels ({reason})",
                         check="pixel_bits")]
 
     limit = context.config.get("limits", {}).get("pixel_values", DEFAULT_PIXEL_VALUES)

@@ -12,7 +12,7 @@ import struct
 
 from ..filetype import identify
 from ..model import Finding, Kind, Target
-from . import check
+from . import check, step
 
 DEFAULT_MAX_HIDDEN = 20   # how many hidden files to report for one file
 
@@ -132,4 +132,9 @@ def hidden_files(target, context):
     if findings:
         findings.append(Finding(Kind.NEXT, f"To save what was found inside to disk: binwalk -e {target.name}",
                                 check="hidden_files"))
+        inside = sum(1 for finding in findings if finding.kind is Kind.DATA) - (after_end_at is not None)
+        parts = ([f"{inside} file{'s' if inside != 1 else ''} inside"] if inside else []) + \
+                (["extra data after the end"] if after_end_at is not None else [])
+        findings.insert(0, step("hidden_files", " and ".join(parts) + " (see below)" if parts
+                                else "nothing followed (see below)"))
     return findings

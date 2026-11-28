@@ -1,7 +1,8 @@
 """Check: decodes encoded text (base64, hex, binary...) and looks for flags in the result."""
-from ..decoding import DEFAULT_CHAIN, known_starts, pieces, search
+from ..decoding import (DECODERS, DEFAULT_CHAIN, decoder_outcome, known_starts, pieces, search,
+                        xor_outcome)
 from ..model import Finding, Kind
-from . import check
+from . import check, step
 from .flag_search import flag_pattern
 
 DEFAULT_READABLE = 5     # how many readable results to show for one file
@@ -15,42 +16,54 @@ def _preview(data, limit=100):
     return line if len(line) <= limit else line[:limit] + "..."
 
 
-def decode_findings(data, context, check_name, where_is=None):
+def decode_findings(data, context, check_name, where_is=None, steps=False):
     """Run the decoder search over a piece of text and return what it found as Findings:
     a flag for every flag reached, then the decoded results that read most like language.
 
     Other checks call this for text they have dug out (a PNG comment, for example).
     `where_is` turns the search's own "line 2" into something more useful to the reader.
+    With `steps`, it also returns a progress line for every decoder, saying what it did.
     """
     pattern = flag_pattern(context.prefix)
     starts = known_starts(context.prefix)
     limits = context.config.get("limits", {})
     max_chain = limits.get("chain", DEFAULT_CHAIN)
     where_is = where_is or (lambda where: where)
+    tally = {} if steps else None
     findings, flags_seen, readable = [], set(), []
-    for where, piece in pieces(data):
+    to_try = pieces(data)
+    for where, piece in to_try:
         found_here = []
-        for flag, steps in search(piece, pattern, max_chain, starts, found_here):
+        for flag, path in search(piece, pattern, max_chain, starts, found_here, tally):
             if flag not in flags_seen:
                 flags_seen.add(flag)
-                findings.append(Finding(Kind.FLAG, flag, check=check_name, where=where_is(where), how=" -> ".join(steps)))
-        readable.extend((score - CHAIN_PENALTY * len(steps), text, steps, where) for score, text, steps in found_here)
+                findings.append(Finding(Kind.FLAG, flag, check=check_name, where=where_is(where), how=" -> ".join(path)))
+        readable.extend((score - CHAIN_PENALTY * len(path), text, path, where) for score, text, path in found_here)
 
     # the decoded results that read most like language, best first, each message once
     messages_seen = set()
-    for _, text, steps, where in sorted(readable, key=lambda item: -item[0]):
+    for _, text, path, where in sorted(readable, key=lambda item: -item[0]):
         message = _preview(text)
         if message in messages_seen or any(message in flag for flag in flags_seen):
             continue   # shown already, or just a piece of a flag that was found
         messages_seen.add(message)
         findings.append(Finding(Kind.NOTE, "readable: " + message, check=check_name, where=where_is(where),
-                                how=" -> ".join(steps)))
+                                how=" -> ".join(path)))
         if len(messages_seen) >= limits.get("readable", DEFAULT_READABLE):
             break
+
+    if steps:
+        if not to_try:
+            return [step(check_name, "skipped: the text is too short to decode")] + findings
+        lines = [Finding(Kind.STEP, f"{item.title}: {decoder_outcome(item, tally.get(item.name, {}))}",
+                         check=check_name) for item in DECODERS]
+        lines.append(Finding(Kind.STEP, f"XOR (on decoded bytes): {xor_outcome(tally.get('xor', {}))}",
+                             check=check_name))
+        findings = lines + findings
     return findings
 
 
 @check("decode", about="Decodes encoded text (base64, hex, caesar, xor...): finds flags and readable messages",
        types=("text",))
 def decode(target, context):
-    return decode_findings(target.data, context, "decode")
+    return decode_findings(target.data, context, "decode", steps=True)

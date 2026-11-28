@@ -37,7 +37,7 @@ class AfterTheEnd(unittest.TestCase):
         self.assertRegex(parent, r"\[!\] \d+ bytes of extra data after the end of the PNG image, which is a ZIP archive")
         self.assertIn("[~] the extra data: zip_after_png_after_end.zip", parent)
         child = report["zip_after_png_after_end.zip"]
-        self.assertIn("[*] ZIP archive", child)
+        self.assertIn("File type: ZIP archive", child)
         self.assertRegex(child, r"found inside: .*zip_after_png\.png, after the end, offset 0x[0-9a-f]+")
 
     def test_it_is_reported_once_not_also_as_a_file_inside(self):
@@ -75,7 +75,7 @@ class FilesInside(unittest.TestCase):
         _, out, _ = run("sample", sample("png_inside.dat"))
         report = blocks(out)
         self.assertIn("[!] PNG image found inside\n      found in: offset 0x12c", report["png_inside.dat"])
-        self.assertIn("[*] PNG image", report["png_inside_0x12c.png"])
+        self.assertIn("File type: PNG image", report["png_inside_0x12c.png"])
         self.assertIn("binwalk -e", report["png_inside.dat"])
 
     def test_a_found_file_is_not_searched_again(self):

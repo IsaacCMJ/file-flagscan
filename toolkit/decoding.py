@@ -22,14 +22,16 @@ class Decoder:
     name: str
     decode: Callable        # decode(bytes) -> yields (label, bytes)
     family: str = "strict"  # "strict", "rotation" (caesar, rot47, atbash) or "reverse"
+    title: str = ""         # its name in the progress report, e.g. "Base64 Decode"
+    refused: str = ""       # what the progress report says when it refused everything, e.g. "not base64"
 
 
 DECODERS: list[Decoder] = []
 
 
-def decoder(name, family="strict"):
+def decoder(name, family="strict", title=None, refused=None):
     def register(function):
-        DECODERS.append(Decoder(name, function, family))
+        DECODERS.append(Decoder(name, function, family, title or name.capitalize(), refused or f"not {name}"))
         return function
     return register
 
@@ -57,7 +59,7 @@ def _text(data):
 _BASE64 = re.compile(r"[A-Za-z0-9+/\-_\s]+=*")
 
 
-@decoder("base64")
+@decoder("base64", title="Base64 Decode", refused="not base64")
 def base64_decode(data):
     text = _text(data)
     if not text or len(text) < 8 or not _BASE64.fullmatch(text):
@@ -74,7 +76,7 @@ def base64_decode(data):
 _BASE32 = re.compile(r"[A-Z2-7\s]+=*")
 
 
-@decoder("base32")
+@decoder("base32", title="Base32 Decode", refused="not base32")
 def base32_decode(data):
     text = _text(data)
     if not text or len(text) < 8 or not _BASE32.fullmatch(text):
@@ -87,7 +89,7 @@ def base32_decode(data):
         pass
 
 
-@decoder("hex")
+@decoder("hex", title="Hex Decode", refused="not hex")
 def hex_decode(data):
     text = _text(data)
     if not text:
@@ -97,7 +99,7 @@ def hex_decode(data):
         yield "hex", bytes.fromhex(text)
 
 
-@decoder("binary")
+@decoder("binary", title="Binary Decode", refused="not binary (0s and 1s in groups of 8)")
 def binary_decode(data):
     text = _text(data)
     if not text or not re.fullmatch(r"[01\s]+", text):
@@ -111,7 +113,7 @@ def binary_decode(data):
         yield "binary", int(bits, 2).to_bytes(len(bits) // 8, "big")
 
 
-@decoder("numbers")
+@decoder("numbers", title="Decimal / Octal Decode", refused="not character codes")
 def numbers_decode(data):
     """A list of character codes: decimal (102 108 97 103) or octal (146 154 141 147)."""
     text = _text(data)
@@ -129,7 +131,7 @@ def numbers_decode(data):
         yield "octal", bytes(octal)
 
 
-@decoder("url")
+@decoder("url", title="URL Decode", refused="no %-encoding")
 def url_decode(data):
     if len(re.findall(rb"%[0-9a-fA-F]{2}", data)) >= 2:
         yield "url", urllib.parse.unquote_to_bytes(data)
@@ -144,7 +146,7 @@ MORSE = {
 }
 
 
-@decoder("morse")
+@decoder("morse", title="Morse Decode", refused="not morse code")
 def morse_decode(data):
     text = _text(data)
     if not text or not re.fullmatch(r"[.\-/|\s]+", text) or text.count(" ") < 2:
@@ -176,12 +178,12 @@ ROT47 = bytes.maketrans(bytes(range(33, 127)), bytes(range(80, 127)) + bytes(ran
 _HAS_LETTERS = re.compile(rb"[A-Za-z]")
 
 
-@decoder("reverse", family="reverse")
+@decoder("reverse", family="reverse", title="Reverse")
 def reverse_decode(data):
     yield "reverse", data[::-1]
 
 
-@decoder("caesar", family="rotation")
+@decoder("caesar", family="rotation", title="Caesar / ROT13")
 def caesar_decode(data):
     """Every letter moved along the alphabet. rot13 is the famous one; all 25 shifts are tried."""
     if _HAS_LETTERS.search(data):
@@ -189,13 +191,13 @@ def caesar_decode(data):
             yield f"rot{shift}", data.translate(CAESAR[shift])
 
 
-@decoder("rot47", family="rotation")
+@decoder("rot47", family="rotation", title="ROT47")
 def rot47_decode(data):
     """Like rot13, but over all 94 printable characters, so digits and punctuation move too."""
     yield "rot47", data.translate(ROT47)
 
 
-@decoder("atbash", family="rotation")
+@decoder("atbash", family="rotation", title="Atbash")
 def atbash_decode(data):
     """The alphabet backwards: a becomes z, b becomes y."""
     if _HAS_LETTERS.search(data):
@@ -385,12 +387,23 @@ BRUTE_MAX_LENGTH = 20_000   # brute decoders skip pieces longer than this
 XOR_TRIES = 60         # how many unreadable results one search will try as XORed data, nearest first
 
 
-def search(piece, pattern, max_chain=DEFAULT_CHAIN, starts=(), readable=None):
+def _count(tally, name, what, amount=1):
+    """Add to the record of what a decoder did (only when a record is being kept)."""
+    if tally is not None:
+        counts = tally.setdefault(name, {})
+        counts[what] = counts.get(what, 0) + amount
+
+
+def search(piece, pattern, max_chain=DEFAULT_CHAIN, starts=(), readable=None, tally=None):
     """Search chains of decoders for a flag. Returns [(flag, [steps])], shortest chain first.
 
     `starts` is the known beginning of a flag (see known_starts); with it, results of hex or
     base64 are also tried as XORed data. Pass a list as `readable` and every decoded result
     that reads like language (and holds no flag) is added to it as (score, bytes, [steps]).
+    Pass a dict as `tally` and it records what each decoder did, for the progress report:
+    tally[decoder name] counts "decoded" (it turned something into something else), "ran" (a
+    brute decoder was let loose on a piece), "too_long", "not_text", and "flags" or "readable"
+    (it was part of a chain that led to one). XOR is recorded under "xor".
 
     Picture a tree: the piece is the root, and every decoder that accepts a result grows a branch
     from it. The search goes level by level (every 1-step decoding, then every 2-step chain...),
@@ -400,28 +413,36 @@ def search(piece, pattern, max_chain=DEFAULT_CHAIN, starts=(), readable=None):
     """
     hits, flags_found = [], set()
     seen = {piece}
-    queue = deque([(piece, [], False)])
+    queue = deque([(piece, [], [], False)])   # (data, labels of the steps so far, their decoders, after a rotation)
     results_made = 0
     xor_budget = XOR_TRIES
     while queue:
-        data, steps, after_rotation = queue.popleft()
+        data, steps, names, after_rotation = queue.popleft()
         if len(steps) >= max_chain:
             continue
         for item in DECODERS:
-            if item.family != "strict" and (len(data) > BRUTE_MAX_LENGTH or readable_share(data) < GARBAGE_BELOW):
-                continue   # brute decoders are for text, and too slow on very long pieces
-            if item.family == "rotation" and after_rotation:
-                continue
+            if item.family != "strict":
+                if len(data) > BRUTE_MAX_LENGTH:
+                    _count(tally, item.name, "too_long")
+                    continue   # brute decoders are too slow on very long pieces...
+                if readable_share(data) < GARBAGE_BELOW:
+                    _count(tally, item.name, "not_text")
+                    continue   # ...and only make sense on text
+                if item.family == "rotation" and after_rotation:
+                    continue
+                _count(tally, item.name, "ran")
             try:
                 results = list(item.decode(data))
             except Exception:   # a decoder choking on odd input is a "no", not a crash
                 continue
+            if results:
+                _count(tally, item.name, "decoded", len(results))
             for label, decoded in results:
                 if not decoded or decoded in seen:
                     continue
                 seen.add(decoded)
                 results_made += 1
-                path = steps + [label]
+                path, path_names = steps + [label], names + [item.name]
                 holds_flag = False
                 for match in pattern.finditer(decoded):
                     holds_flag = True
@@ -429,20 +450,60 @@ def search(piece, pattern, max_chain=DEFAULT_CHAIN, starts=(), readable=None):
                     if flag not in flags_found:
                         flags_found.add(flag)
                         hits.append((flag, path))
+                        for name in set(path_names):
+                            _count(tally, name, "flags")
                 if readable_share(decoded) >= GARBAGE_BELOW:
-                    queue.append((decoded, path, item.family == "rotation"))
+                    queue.append((decoded, path, path_names, item.family == "rotation"))
                     if readable is not None and not holds_flag:
                         score = english_score(decoded)
                         if score >= READABLE_ENOUGH:
                             readable.append((score, decoded, path))
+                            for name in set(path_names):
+                                _count(tally, name, "readable")
                 if item.family == "strict" and xor_budget > 0:
                     # Bytes out of hex or base64 may be XORed data. They aren't always unreadable:
                     # text XORed with a key of letters often comes out as digits and punctuation.
                     xor_budget -= 1
+                    _count(tally, "xor", "too_long" if len(decoded) > XOR_MAX_LENGTH else "ran")
                     for xor_label, flag in xor_attacks(decoded, pattern, starts):
                         if flag not in flags_found:
                             flags_found.add(flag)
                             hits.append((flag, path + [xor_label]))
+                            for name in set(path_names) | {"xor"}:
+                                _count(tally, name, "flags")
                 if results_made >= MAX_RESULTS:
                     return hits
     return hits
+
+
+def decoder_outcome(item, counts):
+    """The progress-report outcome of one decoder, from its tally over a file's whole search."""
+    if counts.get("flags"):
+        return "flag found"
+    if counts.get("readable"):
+        return "readable text found (see below)"
+    if item.family == "strict":
+        return "decoded, nothing spotted" if counts.get("decoded") else item.refused
+    if counts.get("decoded"):
+        return "tried all 25 shifts, nothing spotted" if item.name == "caesar" else "tried, nothing spotted"
+    if counts.get("ran"):
+        return "nothing to change (no letters)"
+    if counts.get("too_long"):
+        return f"skipped: the text is too long (over {BRUTE_MAX_LENGTH:,} characters)"
+    if counts.get("not_text"):
+        return "skipped: not readable text"
+    return "not tried"
+
+
+XOR_TRIED = "tried every 1-byte key and keys from the flag's start, nothing spotted"
+
+
+def xor_outcome(counts):
+    """The progress-report outcome of XOR inside the decoder search."""
+    if counts.get("flags"):
+        return "flag found"
+    if counts.get("ran"):
+        return XOR_TRIED
+    if counts.get("too_long"):
+        return f"skipped: what was decoded is over {XOR_MAX_LENGTH // 1024} KB"
+    return "nothing to try (it works on what hex, base64 and the like decode to)"
