@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Step 33 done, ahead of its phase; Step 26 (steghide) is next, then back to Step 22 · **Version:** v0.3 on main, plus Steps 18 and 19 (Steps 20, 21, 25 and 33 wait on their branches, to be merged in that order) · **Last updated:** 2026-11-27
+> **Status:** Step 22 (wider pixel scan) is being briefed, at Isaac's pick; Step 26 (steghide) comes after · **Version:** v0.3 on main, plus Steps 18 to 21, 25 and 33 · **Last updated:** 2026-11-28
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -499,6 +499,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-26 | Order change: after Step 21 comes Step 25 (tool adapter), then Step 26 (steghide), then back to Step 22. Isaac: steghide "should be rlly rlly useful for jpeg", and Step 22's choice between building a wider pixel scan and wrapping zsteg also depends on the adapter. Steghide 0.5.1 is already installed in Isaac's WSL Ubuntu; stegseek is in Ubuntu's package list but not installed |
 | 2026-11-26 | New Step 33, "Progress report", at Isaac's request: the report shows every step taken and its outcome (Isaac's example: `Base64 Decode: Nothing spotted`). It sits in Phase 8 with the other output steps but is done now, before Step 26, because every later step will report itself through it. Phase 8's other steps moved up one number (Save and export is now Step 34) |
 | 2026-11-27 | New rule under "Changing the plan": a step done early keeps its number, and branches merge in the order they were built (Isaac's choice), so main gets Steps 20, 21, 25, 33 in that order |
+| 2026-11-28 | Order change: Step 22 (wider pixel scan) comes now, before Step 26 (steghide), at Isaac's pick ("Today: step 22"). Nothing else moves |
 
 ## 10. Where the old build did each thing
 
