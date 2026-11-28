@@ -571,6 +571,66 @@ SAMPLES += [
 ]
 
 
+# A 5 x 7 pixel font with just the letters needed to write FLAG into a bit plane.
+GLYPHS = {
+    "F": ["#####", "#....", "#....", "####.", "#....", "#....", "#...."],
+    "L": ["#....", "#....", "#....", "#....", "#....", "#....", "#####"],
+    "A": [".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"],
+    "G": [".###.", "#...#", "#....", "#.###", "#...#", "#...#", ".###."],
+}
+
+
+def word_mask(word, width, height, scale=2, left=4, top=5):
+    """A picture of a word as 0s and 1s, row by row from the top: 1 where the letters are."""
+    mask = [[0] * width for _ in range(height)]
+    x = left
+    for letter in word:
+        for row, line in enumerate(GLYPHS[letter]):
+            for column, cell in enumerate(line):
+                if cell == "#":
+                    for dy in range(scale):
+                        for dx in range(scale):
+                            mask[top + row * scale + dy][x + column * scale + dx] = 1
+        x += 5 * scale + 2
+    return [bit for row in mask for bit in row]
+
+
+def draw_in_bit(values, mask, channels=3, channel=0, bit=0):
+    """Draw the mask into one bit of one channel: that bit becomes 1 inside the drawing and 0
+    outside it. Each colour value changes by at most 1 (for bit 0), so the picture looks the same."""
+    values = bytearray(values)
+    for pixel, on in enumerate(mask):
+        place = pixel * channels + channel
+        values[place] = (values[place] & ~(1 << bit) & 0xFF) | (on << bit)
+    return bytes(values)
+
+
+def opaque(rgb):
+    """Red, green, blue values with a fully opaque alpha value (255) added to every pixel."""
+    return b"".join(rgb[i:i + 3] + b"\xff" for i in range(0, len(rgb), 3))
+
+
+def flat_pixels(width, height):
+    """A flat-colour picture, like a logo: the left half one red, the right half one blue."""
+    row = bytes([200, 40, 40]) * (width // 2) + bytes([30, 30, 200]) * (width - width // 2)
+    return row * height
+
+
+FLAG_MASK = word_mask("FLAG", 64, 24)
+
+# Step 21: bit planes as pictures
+SAMPLES += [
+    Sample("plane_drawing.png", png_from_pixels(64, 24, draw_in_bit(busy_pixels(64, 24), FLAG_MASK)), "PNG image", [],
+           "the word FLAG drawn into red bit 0 of a busy picture: invisible, but plain in that plane", needs="Pillow"),
+    Sample("plane_alpha_drawing.png",
+           png_from_pixels(64, 24, draw_in_bit(opaque(busy_pixels(64, 24)), FLAG_MASK, channels=4, channel=3), alpha=True),
+           "PNG image", [], "FLAG drawn into alpha bit 0 of an opaque picture: alpha is 254 or 255, nothing else",
+           needs="Pillow"),
+    Sample("plane_flat.png", png_from_pixels(64, 24, flat_pixels(64, 24)), "PNG image", [],
+           "a flat two-colour picture: smooth planes everywhere, and no drawing to report", needs="Pillow"),
+]
+
+
 def build(folder=SAMPLES_DIR):
     """Write every sample into the folder and return the folder."""
     folder = Path(folder)
