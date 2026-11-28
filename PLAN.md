@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Phase 4 in progress: Step 21 done, Step 22 is next · **Version:** v0.3 on main, plus Steps 18 and 19 (Steps 20 and 21 wait on their branches) · **Last updated:** 2026-11-26
+> **Status:** Phase 6 started early: Step 25 done, Step 26 (steghide) is next, then back to Step 22 · **Version:** v0.3 on main, plus Steps 18 and 19 (Steps 20, 21 and 25 wait on their branches) · **Last updated:** 2026-11-26
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -107,7 +107,7 @@ These are proposals. Steps 2 to 7 are where each one gets confirmed or changed.
 
 | # | Decision | Options | Claude's recommendation | Isaac's choice |
 |---|---|---|---|---|
-| D1 | Where the tool runs | (a) Plain Python on Windows; outside Linux tools are optional and go through the adapter. (b) Everything inside WSL | (a). Nothing to install to start. The WSL question waits until Phase 6, where it only affects the adapter | Open. Not needed until Phase 6; (a) is in use until then |
+| D1 | Where the tool runs | (a) Plain Python on Windows; outside Linux tools are optional and go through the adapter. (b) Everything inside WSL | (a). Nothing to install to start. The WSL question waits until Phase 6, where it only affects the adapter | Both (2026-11-26, Step 25): flagscan runs on Windows or in Ubuntu, and outside tools are looked for on the same system first, then inside WSL |
 | D2 | Project and command name | `ctf-toolkit` and `python ctf.py`, or your own | Your call | Command: `flagscan.py` (2026-11-10). The folder stays `ctf-toolkit`. The GitHub repository is `ctf-file-flagscan` |
 | D3 | Flag formats | Built into the config, or given each run | | Given on the command line each run, as the first input, prefix only: `hkcert26`, `academy`. No built-in list (2026-11-10) |
 | D4 | Git | Commit after each finished step, or no git | Yes, local only. Each step becomes a point you can go back to | Yes, on GitHub (2026-11-10): repository `ctf-file-flagscan`, one branch and pull request per step, opened on the website |
@@ -290,7 +290,7 @@ The command takes files only for now. How pasted text gets in is decided at the 
 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
-| ☐ | 25. Tool adapter | One place that finds and runs outside programs; a way to list what's installed | D1 again: native Windows builds, or WSL | The listing shows each tool as found or missing. A missing tool never crashes a scan |
+| ☑ | 25. Tool adapter | One place that finds and runs outside programs; a way to list what's installed | D1 again: native Windows builds, or WSL | The listing shows each tool as found or missing. A missing tool never crashes a scan |
 | ☐ | 26. steghide | Try an empty passphrase, then candidates found earlier in the same scan (needs Step 25) | Where candidates come from; a passphrase option | The steghide sample gives its flag. Without steghide: "skipped" |
 | ☐ | 27. PNG tools | Wrap the ones you want: zsteg, pngcheck, exiftool, binwalk (needs Step 25) | Which tools; when both a built check and a wrapped tool exist, which runs | Each wrapped tool's results show up as findings |
 | ☐ | 28. Disk images | Sleuth Kit: partitions, file list, export files (deleted too), scan each (needs Step 25) | Count and size limits; which filesystems to test | A disk image with a deleted file gives its flag |
@@ -302,6 +302,9 @@ Samples that need an outside tool to create (a steghide JPEG, a disk image, a ne
 Network captures are already recognised (Step 14), and the flag search and strings checks already run on a capture's raw bytes, so a flag sent as plain text is found today. Step 29 is for what that misses: flags split across packets, files sent over the network, and compressed traffic.
 
 CyberChef (Step 30) needs Node.js 24 or newer: the `cyberchef` package (11.6.0, 2026-11-20) says so. Node.js isn't installed on Windows or in WSL yet (checked 2026-11-26), and Ubuntu's own package is Node.js 22, too old, so in WSL it would come from Node.js's own installer. CyberChef's Node.js version leaves out only flow control (Fork, Merge, Jump, Label, Comment) and a few JavaScript formatters; Magic and From Binary are included.
+
+- **Step 25 decided (2026-11-26, by Isaac):** D1 is settled: outside tools are looked for on the same system first, then, on Windows, inside WSL (Ubuntu), so flagscan works whether it is started on Windows or in Ubuntu. Installed tools are shown both by `python flagscan.py --tools` and on a `tools:` line at the top of every scan. The adapter knows all eight tools the plan names (steghide, stegseek, zsteg, pngcheck, exiftool, binwalk, tshark, node), each still getting its own check in its own step. One outside program may run for at most 2 minutes (`tool_seconds` under `[limits]`).
+  **Notes:** the adapter is `toolkit/tools.py`; no check uses it yet, steghide (Step 26) will be the first. A program runs inside a fresh temporary folder that holds the data as files (flagscan itself keeps everything in memory), is started with a list of arguments and never through a shell (tested with spaces, quotes, `;`, `$HOME` and `x.jpg; rm -rf ~`, which all arrive as plain text), and the folder is deleted afterwards. New files the program writes come back to the check. Inside WSL, Linux's own `timeout` stops a program that runs too long, with Python's limit as a backstop. Each call into WSL costs about 0.3 seconds, so all tools are looked for in one call, once per run; on Windows every scan now starts with that call. A missing tool gives the check a "skipped" note with the install command, which is for Ubuntu (zsteg comes through Ruby's gem; Ubuntu's Node.js is 22, too old for CyberChef). Found on 2026-11-26: steghide and exiftool, in WSL Ubuntu. Tests that run real tools are skipped where steghide and exiftool aren't installed.
 
 ### Phase 7: Converters → v0.7
 
@@ -374,6 +377,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 - A next-move rule for readable messages: when a decoded message mentions a password or key, suggest trying it on the other files (a first small piece of linking files together)
 - Report text that looks like the inside of a flag (symbol-words joined by underscores, such as `r0t_th1rteen`) as a possible flag when the prefix and braces are missing. Offered in Step 13; Isaac chose not to for now
 - Strings: a faster decoder search for binaries with thousands of strings (most of the time goes on XOR tries after rotations, which Isaac allowed in Step 12)
+- **Isaac's planned update (asked for on 2026-11-26; remind Isaac after Step 26):** besides decoding, encode the flag prefix in every encoding the tool knows and search a very large text for those encoded forms directly. That's much faster than decoding everything, like searching for known words. One thing to know when building it: base64 turns the same prefix into three different strings, depending on where in the text it starts, because base64 works in groups of 3 bytes
 
 ## 8. Decision log
 
@@ -456,6 +460,10 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-26 | All 8 bit planes of every channel are saved | Isaac's choice. The full Stegsolve set, so nothing has to be redone in another tool | 21 |
 | 2026-11-26 | Planes are saved for every PNG and BMP, in a `<name>_planes` folder | Isaac's choice. You can always flip through them, even when nothing is spotted | 21 |
 | 2026-11-26 | The tool points out low planes that look drawn on | Isaac's choice. A drawing is easy to miss among 24 pictures | 21 |
+| 2026-11-26 | D1 settled: outside tools are looked for on the same system first, then inside WSL | Isaac's choice. Works whether flagscan is started on Windows or in Ubuntu; steghide has no modern Windows build | 25 |
+| 2026-11-26 | Installed tools are shown by `--tools` and on a line at the top of every scan | Isaac's choice. Isaac wanted both: the full list on request, and a reminder on every scan | 25 |
+| 2026-11-26 | The adapter knows all eight tools the plan names | Isaac's choice. `--tools` shows the whole picture from the start; each tool still gets its own check in its own step | 25 |
+| 2026-11-26 | One outside program may run for at most 2 minutes | Isaac's choice. Room for slow jobs such as stegseek working through a big word list | 25 |
 
 ## 9. Plan change log
 
@@ -468,6 +476,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-11 | New Step 8, "Next-move advisor", added at the end of Phase 1 at Isaac's request. Every later step moved up one number (the tool adapter is now Step 25). Step 3 is unchanged: its per-type list becomes the fallback |
 | 2026-11-11 | New Step 29, "Network captures" (Wireshark / tshark), added to the end of Phase 6 at Isaac's request. The steps of Phases 7 and 8 moved up one number (Images to PDF is now Step 30) |
 | 2026-11-26 | New Step 30, "CyberChef", added at the end of Phase 6 at Isaac's request. The steps of Phases 7 and 8 moved up one number (Images to PDF is now Step 31) |
+| 2026-11-26 | Order change: after Step 21 comes Step 25 (tool adapter), then Step 26 (steghide), then back to Step 22. Isaac: steghide "should be rlly rlly useful for jpeg", and Step 22's choice between building a wider pixel scan and wrapping zsteg also depends on the adapter. Steghide 0.5.1 is already installed in Isaac's WSL Ubuntu; stegseek is in Ubuntu's package list but not installed |
 
 ## 10. Where the old build did each thing
 
