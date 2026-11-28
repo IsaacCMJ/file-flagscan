@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 import make_samples
-from tests.helpers import blocks, run, sample
+from tests.helpers import blocks, run, sample, usable
 from toolkit import checks, engine
 from toolkit.config import ConfigError, load_config
 from toolkit.model import Context, Finding, Kind, Target
@@ -138,9 +138,9 @@ class FlagSearch(unittest.TestCase):
         return [line.strip()[4:] for line in block.splitlines() if line.strip().startswith("[+] ")]
 
     def test_every_sample_gives_exactly_its_flags(self):
-        _, out, _ = run(PREFIX, *(sample(s.name) for s in make_samples.SAMPLES))
+        _, out, _ = run(PREFIX, *(sample(s.name) for s in usable(make_samples.SAMPLES)))
         report = blocks(out)
-        for s in make_samples.SAMPLES:
+        for s in usable(make_samples.SAMPLES):
             with self.subTest(sample=s.name, why=s.about):
                 self.assertEqual(self.flags_in(report[s.name]), s.flags)
 

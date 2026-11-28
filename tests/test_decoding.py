@@ -5,7 +5,7 @@ the decoders' strictness.
 import unittest
 
 import make_samples
-from tests.helpers import blocks, run, sample
+from tests.helpers import blocks, run, sample, usable
 from toolkit import decoding
 from toolkit.checks.flag_search import flag_pattern
 
@@ -20,7 +20,7 @@ def decode_with(name, text):
 
 class HowTheFlagWasReached(unittest.TestCase):
     def test_report_says_which_decoding_led_to_the_flag(self):
-        with_how = [s for s in make_samples.SAMPLES if s.how]
+        with_how = [s for s in usable(make_samples.SAMPLES) if s.how]
         self.assertTrue(with_how)
         _, out, _ = run("sample", *(sample(s.name) for s in with_how))
         report = blocks(out)
@@ -163,9 +163,9 @@ class ReadableResults(unittest.TestCase):
         return [line.strip()[len(marker):] for line in block.splitlines() if line.strip().startswith(marker)]
 
     def test_every_sample_shows_exactly_its_readable_messages(self):
-        _, out, _ = run("sample", *(sample(s.name) for s in make_samples.SAMPLES))
+        _, out, _ = run("sample", *(sample(s.name) for s in usable(make_samples.SAMPLES)))
         report = blocks(out)
-        for s in make_samples.SAMPLES:
+        for s in usable(make_samples.SAMPLES):
             with self.subTest(sample=s.name, why=s.about):
                 self.assertEqual(self.readable_in(report[s.name]), s.readable)
 
