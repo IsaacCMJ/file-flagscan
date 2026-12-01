@@ -20,7 +20,8 @@ def decode_with(name, text):
 
 class HowTheFlagWasReached(unittest.TestCase):
     def test_report_says_which_decoding_led_to_the_flag(self):
-        with_how = [s for s in usable(make_samples.SAMPLES) if s.how]
+        # samples whose flag only --profile full finds are checked in test_wide_pixels
+        with_how = [s for s in usable(make_samples.SAMPLES) if s.how and s.profile == "quick"]
         self.assertTrue(with_how)
         _, out, _ = run("sample", *(sample(s.name) for s in with_how))
         report = blocks(out)

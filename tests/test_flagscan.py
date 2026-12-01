@@ -142,7 +142,8 @@ class FlagSearch(unittest.TestCase):
         report = blocks(out)
         for s in usable(make_samples.SAMPLES):
             with self.subTest(sample=s.name, why=s.about):
-                self.assertEqual(self.flags_in(report[s.name]), s.flags)
+                # a sample marked profile="full" must give nothing in this quick scan (test_wide_pixels runs full)
+                self.assertEqual(self.flags_in(report[s.name]), s.flags if s.profile == "quick" else [])
 
     def test_another_prefix_finds_nothing(self):
         _, out, _ = run("academy", *(sample(s.name) for s in make_samples.SAMPLES))

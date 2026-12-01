@@ -50,6 +50,7 @@ class Sample:
     readable: list = field(default_factory=list)   # the readable messages it must show, best first
     inside: dict = field(default_factory=dict)     # {name of something found inside it: the flags that must show there}
     needs: str = ""           # a library the tool needs to get the right answer, e.g. "Pillow"
+    profile: str = "quick"    # "full": its flags are only found with --profile full, and a quick scan finds none
 
 
 SAMPLES = [
@@ -628,6 +629,65 @@ SAMPLES += [
            needs="Pillow"),
     Sample("plane_flat.png", png_from_pixels(64, 24, flat_pixels(64, 24)), "PNG image", [],
            "a flat two-colour picture: smooth planes everywhere, and no drawing to report", needs="Pillow"),
+]
+
+
+def pixel_visits(width, height, columns_first=False, from_right=False, from_bottom=False):
+    """The pixel numbers (0 is the top-left pixel, counting row by row) in the order a hider visits them."""
+    xs = range(width - 1, -1, -1) if from_right else range(width)
+    ys = range(height - 1, -1, -1) if from_bottom else range(height)
+    if columns_first:
+        return [y * width + x for x in xs for y in ys]
+    return [y * width + x for y in ys for x in xs]
+
+
+def hide_in_low_bits(values, width, height, message, bits=1, order="RGB", layout="RGB", packing="msb",
+                     columns_first=False, from_right=False, from_bottom=False):
+    """Hide a message the way the wider LSB tools can (Step 22): in the lowest `bits` bits of each
+    colour value, the highest of them first, with the channels taken in `order` and the pixels
+    visited in a chosen direction. Written bit by bit, so it shares nothing with the tool's reader.
+
+    `values` are the colour values of every pixel, row by row from the top-left, in the picture's
+    own channel layout (`layout`, "RGB" or "RGBA").
+    """
+    values = bytearray(values)
+    stream = "".join(f"{byte:08b}" if packing == "msb" else f"{byte:08b}"[::-1] for byte in message)
+    places = [(pixel * len(layout) + layout.index(channel), bit)
+              for pixel in pixel_visits(width, height, columns_first, from_right, from_bottom)
+              for channel in order
+              for bit in range(bits - 1, -1, -1)]
+    if len(stream) > len(places):
+        raise ValueError(f"the message needs {len(stream)} bits but the picture only has {len(places)}")
+    for (place, bit), value in zip(places, stream):
+        values[place] = (values[place] & ~(1 << bit) & 0xFF) | (int(value) << bit)
+    return bytes(values)
+
+
+# Step 22: the wider pixel scan. Every scan reads rows from the top-left; the 7 other directions
+# are read only with --profile full, so those samples say profile="full".
+SAMPLES += [
+    Sample("lsb_2bits_bgr.png",
+           png_from_pixels(32, 32, hide_in_low_bits(busy_pixels(32, 32), 32, 32, b"sample{two_bits_blue_first}\x00",
+                                                    bits=2, order="BGR")),
+           "PNG image", ["sample{two_bits_blue_first}"], "a flag in the lowest 2 bits of each value, blue, green, red order",
+           "least significant bits", needs="Pillow"),
+    Sample("lsb_4bits_argb.png",
+           png_from_pixels(32, 32, hide_in_low_bits(busy_pixels(32, 32, 4), 32, 32, b"sample{four_bits_alpha_first}\x00",
+                                                    bits=4, order="ARGB", layout="RGBA", packing="lsb"), alpha=True),
+           "PNG image", ["sample{four_bits_alpha_first}"],
+           "a flag in the lowest 4 bits, alpha first (ARGB), packed LSB-first", "least significant bits", needs="Pillow"),
+    Sample("lsb_columns.png",
+           png_from_pixels(32, 32, hide_in_low_bits(busy_pixels(32, 32), 32, 32, b"sample{down_the_columns}\x00",
+                                                    columns_first=True)),
+           "PNG image", ["sample{down_the_columns}"],
+           "a flag in the last bits, column by column from the top-left: only --profile full reads columns",
+           "least significant bits", needs="Pillow", profile="full"),
+    Sample("lsb_file_order.bmp",
+           bmp_from_pixels(32, 32, hide_in_low_bits(busy_pixels(32, 32), 32, 32, b"sample{in_bmp_file_order}\x00",
+                                                    order="BGR", from_bottom=True)),
+           "BMP image", ["sample{in_bmp_file_order}"],
+           "a flag in a BMP's own byte order (bottom row first, blue first): only --profile full reads from the bottom",
+           "least significant bits", needs="Pillow", profile="full"),
 ]
 
 

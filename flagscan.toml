@@ -8,8 +8,9 @@
 # A type without its own lists uses the default ones.
 [sequence.default]
 # A check that only suits some file types (--list shows which) is skipped for the others.
-quick = ["file_type", "wrong_extension", "broken_header", "png_chunks", "png_size", "pixel_bits", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives"]
-full = ["file_type", "wrong_extension", "broken_header", "png_chunks", "png_size", "pixel_bits", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives"]
+# pixel_directions makes the wider pixel scan's readings in 7 more directions: 7 times the work, so full only.
+quick = ["file_type", "wrong_extension", "broken_header", "png_chunks", "png_size", "pixel_bits", "pixel_bits_wide", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives"]
+full = ["file_type", "wrong_extension", "broken_header", "png_chunks", "png_size", "pixel_bits", "pixel_bits_wide", "pixel_directions", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives"]
 
 # What stops a scan from running forever.
 [limits]
@@ -19,7 +20,7 @@ actions = 5      # the most next actions shown for one file
 chain = 6        # the longest chain of decodings to try (base64 of hex of ...)
 readable = 5     # the most readable decoded messages shown for one file
 unpack_mb = 50   # the largest single file an archive may unpack into memory, in megabytes
-pixel_values = 3000000   # the most colour values the pixel-bits check reads (hidden data starts at the first pixel)
+pixel_values = 3000000   # the most colour values the pixel-bits checks read in each reading (hidden data starts at the first pixel)
 plane_pixels = 16000000  # the most pixels the bit-planes check draws (4,000 x 4,000); bigger pictures: the top rows
 tool_seconds = 120   # the longest one outside program (steghide, zsteg...) may run before it is stopped
 hidden = 20      # the most files found inside one file that are followed
