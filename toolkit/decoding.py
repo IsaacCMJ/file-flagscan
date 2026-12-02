@@ -351,31 +351,59 @@ def _score(data):
 # ---------------------------------------------------------------- what to try decoding
 
 _TOKEN = re.compile(rb"[A-Za-z0-9+/_\-]{12,}={0,2}")
-MAX_PIECES = 300
+DEFAULT_PIECES = 500   # the most pieces one text is split into (the whole text, its lines, its unbroken runs)
+
+# A line "looks encoded" when it is nothing but one encoding's alphabet, so it is worth trying ahead
+# of ordinary prose: a single unbroken run with no spaces (base64, base32, hex, %-encoding), or only
+# digits and spaces (binary, decimal and octal character codes), or only morse characters.
+_RUN = re.compile(rb"(?i)[a-z0-9+/_=%.~\-]{8,}")
+_DIGIT_GROUPS = re.compile(rb"[0-9 ]{8,}")
+_MORSE = re.compile(rb"[.\-/ ]{8,}")
 
 
-def pieces(data):
-    """The parts of a text worth trying: all of it, each line, and each long unbroken run.
+def _looks_encoded(line):
+    text = line.strip()
+    if len(text) < 8:
+        return False
+    if b" " not in text:
+        return bool(_RUN.fullmatch(text))
+    return bool(_DIGIT_GROUPS.fullmatch(text) or _MORSE.fullmatch(text))
 
-    Returns (where, bytes) pairs. Encoded text is usually one line or one "word" inside
-    ordinary writing, so trying only the whole file would miss it.
+
+def ordered_pieces(data):
+    """Every part worth trying to decode, best first: the whole text, then the unbroken runs and the
+    lines that look encoded, then the remaining lines in file order. Returns (where, bytes) pairs,
+    each piece once, with no cap; the caller keeps as many as its limit allows.
+
+    Encoded text usually sits as one line or one "word" inside ordinary writing, so trying only the
+    whole file would miss it, and when a file has more pieces than the limit the encoded-looking ones
+    should be tried before the prose.
     """
-    found, seen = [], set()
+    seen = set()
+    whole, encoded, tokens, plain = [], [], [], []
 
-    def add(where, piece):
+    def take(bucket, where, piece):
         piece = piece.strip()
         if len(piece) >= 8 and piece not in seen:
             seen.add(piece)
-            found.append((where, piece))
+            bucket.append((where, piece))
 
-    add("the whole text", data)
+    take(whole, "the whole text", data)
     lines = data.splitlines()
     if len(lines) > 1:
         for number, line in enumerate(lines, 1):
-            add(f"line {number}", line)
+            # a line that is itself encoded is tried before prose, and keeps its friendly "line N"
+            take(encoded if _looks_encoded(line) else plain, f"line {number}", line)
     for match in _TOKEN.finditer(data):
-        add(f"offset 0x{match.start():x}", match.group())
-    return found[:MAX_PIECES]
+        # unbroken runs catch encoded text sitting inside a prose line; a run that is a whole line
+        # was already taken above, so this mostly adds the mid-line ones
+        take(tokens, f"offset 0x{match.start():x}", match.group())
+    return whole + encoded + tokens + plain
+
+
+def pieces(data, limit=DEFAULT_PIECES):
+    """The first `limit` parts worth trying (see ordered_pieces), best first."""
+    return ordered_pieces(data)[:limit]
 
 
 # ---------------------------------------------------------------- the search

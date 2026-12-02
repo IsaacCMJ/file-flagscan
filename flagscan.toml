@@ -18,6 +18,7 @@ depth = 10       # how deep to follow data found inside data (a file in a zip in
 targets = 200    # the most things one file's scan may examine
 actions = 5      # the most next actions shown for one file
 chain = 6        # the longest chain of decodings to try (base64 of hex of ...)
+pieces = 500     # the most pieces (the whole text, its lines, its unbroken runs) one text is split into for decoding
 readable = 5     # the most readable decoded messages shown for one file
 unpack_mb = 50   # the largest single file an archive may unpack into memory, in megabytes
 pixel_values = 3000000   # the most colour values the pixel-bits checks read in each reading (hidden data starts at the first pixel)
