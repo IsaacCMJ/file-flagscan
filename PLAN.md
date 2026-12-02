@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Step 22 done, so Phase 4 (PNG) is complete: the end-of-phase run on real challenge files comes next, then v0.4; after that Step 26 (steghide) · **Version:** v0.3 on main, plus Steps 18 to 21, 25 and 33 (Step 22 waits on its branch) · **Last updated:** 2026-11-28
+> **Status:** v0.4 reviewed for bugs (2026-12-02): fixing the first four now, then Step 26 (steghide) · **Version:** v0.4 on main (Steps 1 to 22, 25 and 33; Isaac's branch `v0.4.1`) · **Last updated:** 2026-12-02
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -513,6 +513,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-26 | New Step 33, "Progress report", at Isaac's request: the report shows every step taken and its outcome (Isaac's example: `Base64 Decode: Nothing spotted`). It sits in Phase 8 with the other output steps but is done now, before Step 26, because every later step will report itself through it. Phase 8's other steps moved up one number (Save and export is now Step 34) |
 | 2026-11-27 | New rule under "Changing the plan": a step done early keeps its number, and branches merge in the order they were built (Isaac's choice), so main gets Steps 20, 21, 25, 33 in that order |
 | 2026-11-28 | Order change: Step 22 (wider pixel scan) comes now, before Step 26 (steghide), at Isaac's pick ("Today: step 22"). Nothing else moves |
+| 2026-12-02 | v0.4 review at Isaac's request ("revise v0.4, see if there is any bug"): ten bugs found. Isaac: fix the first four now. They change finished steps: decoding long texts (Steps 9 and 10), what counts as text (Steps 3 and 14), the EXIF thumbnail in photos (Step 16) and PNG chunks that real programs write (Step 18). Each fix gets Isaac's decisions first, a sample and a test, on the branch `fix-v0.4-review` |
 
 ## 10. Where the old build did each thing
 
