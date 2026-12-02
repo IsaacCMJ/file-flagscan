@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** v0.4 review done (2026-12-02): bugs 1 to 4 fixed on branch `fix-v0.4-review`; bugs 5 to 10 in the new Improvements section (8); next is Step 26 (steghide) · **Version:** v0.4 on main (Steps 1 to 22, 25 and 33; Isaac's branch `v0.4.1`) · **Last updated:** 2026-12-02
+> **Status:** Step 23 (JPEG structure) is being briefed, at Isaac's pick; Step 26 (steghide) comes after · **Version:** v0.4 on main with the review's fixes 1 to 4 (Steps 1 to 22, 25 and 33; Isaac's branch `v0.4.1`) · **Last updated:** 2026-12-02
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -534,6 +534,7 @@ those get fixed as they're found. Anyone can add a line; Isaac decides when one 
 | 2026-11-28 | Order change: Step 22 (wider pixel scan) comes now, before Step 26 (steghide), at Isaac's pick ("Today: step 22"). Nothing else moves |
 | 2026-12-02 | v0.4 review at Isaac's request ("revise v0.4, see if there is any bug"): ten bugs found. Isaac: fix the first four now. They change finished steps: decoding long texts (Steps 9 and 10), what counts as text (Steps 3 and 14), the EXIF thumbnail in photos (Step 16) and PNG chunks that real programs write (Step 18). Each fix gets Isaac's decisions first, a sample and a test, on the branch `fix-v0.4-review` |
 | 2026-12-02 | New section 8, "Improvements", for later tidy-ups that aren't wrong answers (Isaac's choice); bugs 5 to 10 from the v0.4 review moved there from the Backlog. Decision log, Plan change log and the old-build map became sections 9, 10 and 11 |
+| 2026-12-02 | Order change: Step 23 (JPEG structure) comes now, before Step 26 (steghide), at Isaac's pick ("continue on step 23"). Nothing else moves |
 
 ## 11. Where the old build did each thing
 
