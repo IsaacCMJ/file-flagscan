@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** v0.4 review done (2026-12-02): bugs 1 to 4 fixed on branch `fix-v0.4-review`; bugs 5 to 10 in the Backlog; next is Step 26 (steghide) · **Version:** v0.4 on main (Steps 1 to 22, 25 and 33; Isaac's branch `v0.4.1`) · **Last updated:** 2026-12-02
+> **Status:** v0.4 review done (2026-12-02): bugs 1 to 4 fixed on branch `fix-v0.4-review`; bugs 5 to 10 in the new Improvements section (8); next is Step 26 (steghide) · **Version:** v0.4 on main (Steps 1 to 22, 25 and 33; Isaac's branch `v0.4.1`) · **Last updated:** 2026-12-02
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -54,7 +54,7 @@ Claude explains, builds exactly what was decided, tests it, and keeps this file 
 - Claude may edit this file without asking only to tick steps, log decisions already made, and add Backlog lines.
 
 **Changing the plan.** Any step can be reordered, split, merged, dropped or rewritten. Isaac says
-what should change. Claude updates this file first, notes it in the change log (section 9), and then
+what should change. Claude updates this file first, notes it in the change log (section 10), and then
 work continues. Three things keep changes cheap:
 
 - **Only Phase 1 has a fixed order.** Every later phase depends on Phase 1 alone (exceptions are
@@ -390,17 +390,24 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 - Strings: a faster decoder search for binaries with thousands of strings (most of the time goes on XOR tries after rotations, which Isaac allowed in Step 12)
 - **Isaac's planned update (asked for on 2026-11-26; remind Isaac after Step 26):** besides decoding, encode the flag prefix in every encoding the tool knows and search a very large text for those encoded forms directly. That's much faster than decoding everything, like searching for known words. One thing to know when building it: base64 turns the same prefix into three different strings, depending on where in the text it starts, because base64 works in groups of 3 bytes
 - **Password wordlists such as rockyou (Isaac raised it on 2026-12-02):** when a scan meets a locked zip (Step 17) or a steghide file (Step 26), optionally try passwords from a wordlist like `rockyou.txt`. The design so far deliberately guesses nothing beyond passwords found in the same scan, so this would be a separate opt-in (a `--wordlist` option, say). Ties into stegseek, which does exactly this for steghide
-- **v0.4 review (2026-12-02), bugs 5 to 10, not yet fixed (Isaac fixed 1 to 4 first):**
+- **Isaac's idea (2026-11-27): files with lots of files inside.** A concern for scans of such files. Isaac's idea, optional and to be worked out later: an option the user can switch on for a more detailed search on every subfile. What happens today, seen on `disko-1.dd.gz` (a 50 MB disk image): the hidden files check copies each file it finds from its signature to the end of the parent (`target.data[offset:]` in `checks/hidden_files.py`), not to that file's own end. The disk holds 631 signatures (439 PNG, 185 ELF, 3 zip, 3 gzip, 1 JPEG) and the first 20 are followed; the PNGs are 106 bytes to 15 KB, but each copy was about 47 MB, so the same stretch of disk was scanned 19 times (956 MB of copies in memory, 1 min 40 s in WSL). For later: `END_FINDERS` (used for data after the end, and by pixel bits) knows where PNG, JPEG, PDF and zip files end; ELF, gzip, 7-Zip, RAR, SQLite and GIF have no end marker
+- Wider pixel scan: zsteg also looks for zlib data inside each reading, for OpenStego's signature, and at "prime" pixels only. Not built; wrapping zsteg in Step 27 would cover them
+
+## 8. Improvements
+
+Things worth improving later: the tool works and gives the right answer, but these are rough edges
+found along the way — slow spots, noisy output, limits worded poorly. Wrong answers are not here;
+those get fixed as they're found. Anyone can add a line; Isaac decides when one becomes a step.
+
+- **From the v0.4 review (2026-12-02), bugs 5 to 10** (Isaac fixed bugs 1 to 4 then):
   - Chance file signatures in big data: the gzip or zip signature turns up by luck about once per ~130 MB of random or compressed data, so a large binary "contains a broken archive". Could ask for more of the header, or not carve signatures out of high-entropy data
   - Archives have no cap on the total unpacked: each member under 50 MB is unpacked, so a zip of many 40 MB members can use gigabytes of memory (12 x 40 MB measured at 550 MB). Could cap the total, not just each member
   - One "not followed" warning per item over the 200-item limit: a 300-file zip printed 101 lines. Could collapse them into one line
   - The hidden-files signature scan is slow on big files (~5 s per 40 MB in WSL, about 5x on Windows). Could skip or sample it above some size
   - The 500-strings limit and the 50 MB unpack cap read as "something looks wrong" in the progress line, though they are the tool's limits, not problems with the file. Could word them as a plain note
   - `--text` with a value starting with "-" and no spaces (`--text "-QUJD"`) fails, because argparse reads it as an option; `--text=...` works
-- **Isaac's idea (2026-11-27): files with lots of files inside.** A concern for scans of such files. Isaac's idea, optional and to be worked out later: an option the user can switch on for a more detailed search on every subfile. What happens today, seen on `disko-1.dd.gz` (a 50 MB disk image): the hidden files check copies each file it finds from its signature to the end of the parent (`target.data[offset:]` in `checks/hidden_files.py`), not to that file's own end. The disk holds 631 signatures (439 PNG, 185 ELF, 3 zip, 3 gzip, 1 JPEG) and the first 20 are followed; the PNGs are 106 bytes to 15 KB, but each copy was about 47 MB, so the same stretch of disk was scanned 19 times (956 MB of copies in memory, 1 min 40 s in WSL). For later: `END_FINDERS` (used for data after the end, and by pixel bits) knows where PNG, JPEG, PDF and zip files end; ELF, gzip, 7-Zip, RAR, SQLite and GIF have no end marker
-- Wider pixel scan: zsteg also looks for zlib data inside each reading, for OpenStego's signature, and at "prime" pixels only. Not built; wrapping zsteg in Step 27 would cover them
 
-## 8. Decision log
+## 9. Decision log
 
 | Date | Decision | Why | Step |
 |---|---|---|---|
@@ -510,7 +517,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-12-02 | A JPEG inside a photo's own EXIF/APP header is the thumbnail: a note not a warning, cut at its own end, scanned, and saved as `<name>.thumbnail.jpg` | Isaac's choice (v0.4 fix 3). Almost every camera photo carries one, reported until now as a hidden JPEG and copied nearly whole. An edited photo can keep its old thumbnail, so it is still shown and saved to compare | 16 |
 | 2026-12-02 | PNG chunks that real programs and newer standards write (Apple `iDOT`, ImageMagick `vpAg`, the 2025 HDR chunks `cLLI`/`mDCV`, registered extensions, C2PA, Android nine-patch) are trusted; a fixed-size chunk at the wrong size is still warned about | Isaac's choice (v0.4 fix 4). Every macOS screenshot carries `iDOT` and was being called "made-up" | 18 |
 
-## 9. Plan change log
+## 10. Plan change log
 
 | Date | Change |
 |---|---|
@@ -526,8 +533,9 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-27 | New rule under "Changing the plan": a step done early keeps its number, and branches merge in the order they were built (Isaac's choice), so main gets Steps 20, 21, 25, 33 in that order |
 | 2026-11-28 | Order change: Step 22 (wider pixel scan) comes now, before Step 26 (steghide), at Isaac's pick ("Today: step 22"). Nothing else moves |
 | 2026-12-02 | v0.4 review at Isaac's request ("revise v0.4, see if there is any bug"): ten bugs found. Isaac: fix the first four now. They change finished steps: decoding long texts (Steps 9 and 10), what counts as text (Steps 3 and 14), the EXIF thumbnail in photos (Step 16) and PNG chunks that real programs write (Step 18). Each fix gets Isaac's decisions first, a sample and a test, on the branch `fix-v0.4-review` |
+| 2026-12-02 | New section 8, "Improvements", for later tidy-ups that aren't wrong answers (Isaac's choice); bugs 5 to 10 from the v0.4 review moved there from the Backlog. Decision log, Plan change log and the old-build map became sections 9, 10 and 11 |
 
-## 10. Where the old build did each thing
+## 11. Where the old build did each thing
 
 The old build is at `C:\Claude\ctf-toolkit-reference\`. It's for looking things up, not for copying in.
 
