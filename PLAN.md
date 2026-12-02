@@ -23,6 +23,15 @@ engineering is out of scope. For those, the tool's job is to rule out the easy t
 **Long-term goal, not built yet:** link the files together. What one file reveals (a password, a
 key, a hint) gets tried on the others, and the tool draws its own conclusions.
 
+**What makes it different (2026-12-02, at Isaac's request):** CyberChef is a workbench: you pick
+each operation yourself and feed it one piece of data at a time. flagscan is a first pass: it takes
+whole files, several at once, digs out everything inside them (files in files, comments, pixel bits,
+strings), checks every result against the flag prefix, and says what to try next. Its value is in
+what a workbench doesn't do: reading file structure, following files inside files, running outside
+tools, the next-move advice, and later, linking files together. Decoding stays good enough for the
+basics; the long tail of encodings is CyberChef's job. Every new step is checked against this: does
+it help find, dig out or link things, or is it a decoder CyberChef already has?
+
 ## 2. How we work
 
 **Roles.** Isaac designs: what each step does, the names, how the output looks, the order.
@@ -304,13 +313,12 @@ The command takes files only for now. How pasted text gets in is decided at the 
 | ☐ | 27. PNG tools | Wrap the ones you want: zsteg, pngcheck, exiftool, binwalk (needs Step 25) | Which tools; when both a built check and a wrapped tool exist, which runs | Each wrapped tool's results show up as findings |
 | ☐ | 28. Disk images | Sleuth Kit: partitions, file list, export files (deleted too), scan each (needs Step 25) | Count and size limits; which filesystems to test | A disk image with a deleted file gives its flag |
 | ☐ | 29. Network captures | Wireshark's command-line tool, tshark: rebuild each conversation in a pcap or pcapng, pull out the files that were transferred, and scan each (needs Step 25) | Which kinds of traffic to rebuild first (web, FTP, plain TCP); count and size limits | A capture where a file was sent over the network gives the flag inside that file. A flag split across packets is found. Without tshark: "skipped" |
-| ☐ | 30. CyberChef | Run CyberChef's own operations from inside the tool through its Node.js package (`cyberchef`), for example its Magic operation, which tries many recipes by itself. Results that turn out to be files (a picture, a zip) go back to the engine to be scanned, so a picture written as binary digits is recognised and saved (needs Step 25) | Magic, a fixed list of recipes in the config, or both; which files it runs on; where Node.js runs (D1) | A picture written as binary digits comes out as a saved picture. A base64 or hex sample is solved by CyberChef. Without Node.js: "skipped" |
 
 Samples that need an outside tool to create (a steghide JPEG, a disk image, a network capture) are made once and stored.
 
 Network captures are already recognised (Step 14), and the flag search and strings checks already run on a capture's raw bytes, so a flag sent as plain text is found today. Step 29 is for what that misses: flags split across packets, files sent over the network, and compressed traffic.
 
-CyberChef (Step 30) needs Node.js 24 or newer: the `cyberchef` package (11.6.0, 2026-11-20) says so. Node.js isn't installed on Windows or in WSL yet (checked 2026-11-26), and Ubuntu's own package is Node.js 22, too old, so in WSL it would come from Node.js's own installer. CyberChef's Node.js version leaves out only flow control (Fork, Merge, Jump, Label, Comment) and a few JavaScript formatters; Magic and From Binary are included.
+Step 30 (CyberChef) moved to the Improvements list (section 8) on 2026-12-02; the other numbers stay as they are.
 
 - **Step 25 decided (2026-11-26, by Isaac):** D1 is settled: outside tools are looked for on the same system first, then, on Windows, inside WSL (Ubuntu), so flagscan works whether it is started on Windows or in Ubuntu. Installed tools are shown both by `python flagscan.py --tools` and on a `tools:` line at the top of every scan. The adapter knows all eight tools the plan names (steghide, stegseek, zsteg, pngcheck, exiftool, binwalk, tshark, node), each still getting its own check in its own step. One outside program may run for at most 2 minutes (`tool_seconds` under `[limits]`).
   **Notes:** the adapter is `toolkit/tools.py`; no check uses it yet, steghide (Step 26) will be the first. A program runs inside a fresh temporary folder that holds the data as files (flagscan itself keeps everything in memory), is started with a list of arguments and never through a shell (tested with spaces, quotes, `;`, `$HOME` and `x.jpg; rm -rf ~`, which all arrive as plain text), and the folder is deleted afterwards. New files the program writes come back to the check. Inside WSL, Linux's own `timeout` stops a program that runs too long, with Python's limit as a backstop. Each call into WSL costs about 0.3 seconds, so all tools are looked for in one call, once per run; on Windows every scan now starts with that call. A missing tool gives the check a "skipped" note with the install command, which is for Ubuntu (zsteg comes through Ruby's gem; Ubuntu's Node.js is 22, too old for CyberChef). Found on 2026-11-26: steghide and exiftool, in WSL Ubuntu. Tests that run real tools are skipped where steghide and exiftool aren't installed.
@@ -400,8 +408,9 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 ## 8. Improvements
 
 Things worth improving later: the tool works and gives the right answer, but these are rough edges
-found along the way — slow spots, noisy output, limits worded poorly. Wrong answers are not here;
-those get fixed as they're found. Anyone can add a line; Isaac decides when one becomes a step.
+found along the way (slow spots, noisy output, limits worded poorly) and upgrades taken out of the
+step list. Wrong answers are not here; those get fixed as they're found. Anyone can add a line;
+Isaac decides when one becomes a step.
 
 - **From the v0.4 review (2026-12-02), bugs 5 to 10** (Isaac fixed bugs 1 to 4 then):
   - Chance file signatures in big data: the gzip or zip signature turns up by luck about once per ~130 MB of random or compressed data, so a large binary "contains a broken archive". Could ask for more of the header, or not carve signatures out of high-entropy data
@@ -410,6 +419,7 @@ those get fixed as they're found. Anyone can add a line; Isaac decides when one 
   - The hidden-files signature scan is slow on big files (~5 s per 40 MB in WSL, about 5x on Windows). Could skip or sample it above some size
   - The 500-strings limit and the 50 MB unpack cap read as "something looks wrong" in the progress line, though they are the tool's limits, not problems with the file. Could word them as a plain note
   - `--text` with a value starting with "-" and no spaces (`--text "-QUJD"`) fails, because argparse reads it as an option; `--text=...` works
+- **CyberChef inside the tool (was Step 30; moved here on 2026-12-02, Isaac's choice):** run CyberChef's own operations through its Node.js package (`cyberchef`), for example Magic, which tries many recipes by itself. Results that are files (a picture, a zip) would go back to the engine to be scanned, so a picture written as binary digits (the `digits.bin` challenge) would come out as a picture. Isaac moved it out of the steps because the tool already does CyberChef's basic decoding itself, so the step would only add the long tail. If it's picked up: it needs Node.js 24 or newer (the `cyberchef` package, 11.6.0 of 2026-11-20, says so). Node.js isn't installed on Windows or in WSL yet (checked 2026-11-26), and Ubuntu's own package is Node.js 22, too old, so in WSL it would come from Node.js's own installer. CyberChef's Node.js version leaves out only flow control (Fork, Merge, Jump, Label, Comment) and a few JavaScript formatters; Magic and From Binary are included. The tool adapter (Step 25) already looks for `node`
 
 ## 9. Decision log
 
@@ -527,6 +537,8 @@ those get fixed as they're found. Anyone can add a line; Isaac decides when one 
 | 2026-12-02 | The `binwalk -e` advice comes only when something suspicious was found | Claude's choice. A thumbnail or an MPF picture alone is normal, so advice to dig was noise | 23 |
 | 2026-12-02 | MPF pictures get a full scan of their own, hidden files included | Claude's choice. Nothing in the outer file's scan looks inside them, and a thumbnail inside one should read as a thumbnail | 23 |
 | 2026-12-02 | The old test wanting no warning at all on photo.jpg now checks only for a wrong-extension warning | Claude's choice. photo.jpg is a JPEG start plus random bytes, which the new check rightly calls damaged | 23 |
+| 2026-12-02 | Section 1 says what makes flagscan different from CyberChef, and every new step is checked against it | Isaac's choice. Isaac worried the tool would turn into a copy of CyberChef; its value is in finding, digging out and linking, not in having the most decoders | all |
+| 2026-12-02 | CyberChef inside the tool (Step 30) moves out of the step list into Improvements; the other step numbers stay, so the list skips 30 | Isaac's choice. The tool already does CyberChef's basic decoding, so the step would only add the long tail. Numbers stay because a number is a step's place in the plan (2026-11-27), and renumbering would rename the finished Step 33 | 30 |
 
 ## 10. Plan change log
 
@@ -547,6 +559,7 @@ those get fixed as they're found. Anyone can add a line; Isaac decides when one 
 | 2026-12-02 | New section 8, "Improvements", for later tidy-ups that aren't wrong answers (Isaac's choice); bugs 5 to 10 from the v0.4 review moved there from the Backlog. Decision log, Plan change log and the old-build map became sections 9, 10 and 11 |
 | 2026-12-02 | Order change: Step 23 (JPEG structure) comes now, before Step 26 (steghide), at Isaac's pick ("continue on step 23"). Nothing else moves |
 | 2026-12-02 | Isaac renamed the GitHub repository from `ctf-file-flagscan` to `file-flagscan`; D2, D4 and the Repository line now use the new name |
+| 2026-12-02 | At Isaac's request: section 1 gained a note on what makes flagscan different from CyberChef, and Step 30 (CyberChef) moved from Phase 6 into the Improvements list (section 8), which now also holds upgrades taken out of the step list. Step numbers don't change, so the step list goes 29, 31 |
 
 ## 11. Where the old build did each thing
 
