@@ -735,6 +735,70 @@ SAMPLES += [
 ]
 
 
+# Step 23: JPEG structure
+
+def jpeg_segment(marker, body):
+    """One JPEG segment: FF, the marker byte, the length (2 bytes, counting themselves), the body."""
+    return bytes([0xFF, marker]) + struct.pack(">H", 2 + len(body)) + body
+
+
+def jpeg_parts(extra=b"", width=640, height=480, progressive=False, end=True):
+    """A JPEG skeleton with a real frame header (its size and kind), and room for extra segments
+    (comments, APP segments) right after the JFIF header."""
+    frame = jpeg_segment(0xC2 if progressive else 0xC0, struct.pack(">BHHB", 8, height, width, 1) + b"\x01\x11\x00")
+    return (b"\xff\xd8" + jpeg_segment(0xE0, b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00") + extra
+            + jpeg_segment(0xDB, b"\x00" + bytes([16]) * 64) + frame
+            + jpeg_segment(0xDA, b"\x01\x01\x00\x00\x3f\x00") + bytes(range(128, 200))
+            + (b"\xff\xd9" if end else b""))
+
+
+def jpeg_with_mpf(second, after=b"", shift=0, order="<"):
+    """A phone-style multi-picture JPEG: an APP2 "MPF" index listing the main picture and a second
+    one, stored straight after the main picture's end marker, the way a phone stores a depth map or
+    an HDR gain map. `shift` makes the index point that many bytes off (a lying index); `after` is
+    anything stuck on after the second picture; `order` is the index's byte order ("<" or ">")."""
+    rest = jpeg_parts()[2:]                          # everything after the start marker
+    index_size = 8 + 42 + 32                         # TIFF header, a table of 3 tags, 2 picture entries
+    main_size = 2 + (4 + 4 + index_size) + len(rest)   # start marker, the APP2 segment, the rest
+    header_at = 2 + 4 + 4                            # FF D8, FF E2 and its length, "MPF\0"
+    header = ((b"II*\x00" if order == "<" else b"MM\x00*") + struct.pack(order + "I", 8)
+              + struct.pack(order + "H", 3)
+              + struct.pack(order + "HHI", 0xB000, 7, 4) + b"0100"            # MPF version
+              + struct.pack(order + "HHII", 0xB001, 4, 1, 2)                  # number of pictures
+              + struct.pack(order + "HHII", 0xB002, 7, 32, 50)                # the picture entries, at 50
+              + struct.pack(order + "I", 0)
+              + struct.pack(order + "IIIHH", 0x20030000, main_size, 0, 0, 0)   # 1: the main picture
+              + struct.pack(order + "IIIHH", 0x00020002, len(second), main_size - header_at + shift, 0, 0))
+    main = b"\xff\xd8" + jpeg_segment(0xE2, b"MPF\x00" + header) + rest
+    assert len(main) == main_size
+    return main + second + after
+
+
+SAMPLES += [
+    Sample("jpeg_comment.jpg",
+           jpeg_parts(jpeg_segment(0xFE, b"made with GIMP")
+                      + jpeg_segment(0xFE, base64.b64encode(b"sample{base64_in_a_comment}"))),
+           "JPEG image", ["sample{base64_in_a_comment}"], "a base64 flag in the second of two JPEG comments", "base64"),
+    Sample("jpeg_after_end.jpg", jpeg_parts() + b"sample{after_the_jpeg_end}", "JPEG image",
+           ["sample{after_the_jpeg_end}"], "a flag written after the JPEG's end marker"),
+    Sample("jpeg_mpf.jpg", jpeg_with_mpf(jpeg_parts(width=320, height=240)), "JPEG image", [],
+           "a phone-style multi-picture JPEG: its MPF index lists a second picture after the end, which is normal",
+           inside={"jpeg_mpf_mpf2.jpg": []}),
+    Sample("jpeg_mpf_extra.jpg",
+           jpeg_with_mpf(jpeg_parts(width=320, height=240), after=b"sample{after_the_mpf_pictures}"),
+           "JPEG image", ["sample{after_the_mpf_pictures}"],
+           "a multi-picture JPEG with a flag stuck on after its last listed picture: still warned about"),
+    Sample("jpeg_mpf_lie.jpg",
+           jpeg_with_mpf(jpeg_parts(width=320, height=240), after=b"some bytes so the index stays inside", shift=1),
+           "JPEG image", [], "an MPF index that points one byte off: not trusted, so the warning stays"),
+    Sample("jpeg_unknown_app.jpg",
+           jpeg_parts(jpeg_segment(0xE9, b"SECRET\x00" + base64.b64encode(b"sample{in_an_unknown_app}"))),
+           "JPEG image", ["sample{in_an_unknown_app}"], "a base64 flag in an APP9 segment no known program writes",
+           inside={"jpeg_unknown_app_app9_0x14.txt": ["sample{in_an_unknown_app}"]}),   # APP9 sits at offset 0x14
+    Sample("jpeg_cut_short.jpg", jpeg_parts(end=False), "JPEG image", [], "a JPEG with no end marker"),
+]
+
+
 def build(folder=SAMPLES_DIR):
     """Write every sample into the folder and return the folder."""
     folder = Path(folder)

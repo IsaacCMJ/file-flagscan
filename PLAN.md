@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Step 23 (JPEG structure) is being briefed, at Isaac's pick; Step 26 (steghide) comes after · **Version:** v0.4 on main with the review's fixes 1 to 4 (Steps 1 to 22, 25 and 33; Isaac's branch `v0.4.1`) · **Last updated:** 2026-12-02
+> **Status:** Step 23 done, on its branch; Step 24 (metadata) would finish Phase 5, then Step 26 (steghide), at Isaac's pick · **Version:** v0.4 on main with the review's fixes 1 to 4 (Step 23 waits on its branch) · **Last updated:** 2026-12-02
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -111,9 +111,9 @@ These are proposals. Steps 2 to 7 are where each one gets confirmed or changed.
 | # | Decision | Options | Claude's recommendation | Isaac's choice |
 |---|---|---|---|---|
 | D1 | Where the tool runs | (a) Plain Python on Windows; outside Linux tools are optional and go through the adapter. (b) Everything inside WSL | (a). Nothing to install to start. The WSL question waits until Phase 6, where it only affects the adapter | Both (2026-11-26, Step 25): flagscan runs on Windows or in Ubuntu, and outside tools are looked for on the same system first, then inside WSL |
-| D2 | Project and command name | `ctf-toolkit` and `python ctf.py`, or your own | Your call | Command: `flagscan.py` (2026-11-10). The folder stays `ctf-toolkit`. The GitHub repository is `ctf-file-flagscan` |
+| D2 | Project and command name | `ctf-toolkit` and `python ctf.py`, or your own | Your call | Command: `flagscan.py` (2026-11-10). The folder stays `ctf-toolkit`. The GitHub repository is `file-flagscan` (renamed from `ctf-file-flagscan` on 2026-12-02) |
 | D3 | Flag formats | Built into the config, or given each run | | Given on the command line each run, as the first input, prefix only: `hkcert26`, `academy`. No built-in list (2026-11-10) |
-| D4 | Git | Commit after each finished step, or no git | Yes, local only. Each step becomes a point you can go back to | Yes, on GitHub (2026-11-10): repository `ctf-file-flagscan`, one branch and pull request per step, opened on the website |
+| D4 | Git | Commit after each finished step, or no git | Yes, local only. Each step becomes a point you can go back to | Yes, on GitHub (2026-11-10): repository `file-flagscan` (named `ctf-file-flagscan` until 2026-12-02), one branch and pull request per step, opened on the website |
 | D5 | Order of phases | The default order below, or your own | Text decoding after Phase 1: other phases reuse it | Phase 1 first (2026-11-10). The order after that is open |
 | D6 | Installs | Core needs only Python. Pillow only for image pixels, and optional | Keep the core install-free | Open. Phase 1 needs no installs |
 
@@ -122,7 +122,7 @@ WSL is present with no Linux distribution. steghide, Sleuth Kit and zsteg are no
 The terminal is Windows PowerShell 5.1 (PowerShell 7 is not installed). GitHub's `gh` tool is not installed;
 `git push` signs in through Git Credential Manager, which opens a browser window.
 
-Repository: https://github.com/IsaacCMJ/ctf-file-flagscan (private). Commits use Isaac's GitHub name and
+Repository: https://github.com/IsaacCMJ/file-flagscan (private; named `ctf-file-flagscan` until 2026-12-02). Commits use Isaac's GitHub name and
 GitHub's noreply address, set for this project only.
 
 ## 5. Steps
@@ -289,8 +289,11 @@ The command takes files only for now. How pasted text gets in is decided at the 
 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
-| ☐ | 23. JPEG structure | Comments; data after the end marker | What to print | Comment and after-end samples give their flags |
+| ☑ | 23. JPEG structure | Comments; data after the end marker | What to print | Comment and after-end samples give their flags |
 | ☐ | 24. Metadata | EXIF fields; a notice when GPS data is present | Pillow, or exiftool (needs Step 25) | The EXIF sample gives its flag |
+
+- **Step 23 decided (2026-12-02, by Isaac):** a new check, `jpeg_segments` ("JPEG segments"), the JPEG twin of the PNG chunks check. Every JPEG gets one summary line (`640 x 480 pixels, baseline, segments: APP0 JFIF, COM x2, DQT, SOF0, SOS, EOI`), then every comment, shown and run through the decoders (`found in: JPEG comment`), then any problem: a damaged structure, a segment cut short, or no end marker. An APP segment whose name the tool doesn't know gets a note, and its contents are scanned as their own block. A picture after the end marker that a phone's MPF index lists, exactly where and as big as the index says, gets a note instead of the warning and is scanned as its own JPEG; anything else after the end still warns.
+  **Notes:** earlier steps had already met the plan's done-when: a flag in a comment was found (plain by the flag search, base64 by the strings check), and so was a flag after the end marker (hidden files, Step 16). Step 23 shows comments as comments, shows the structure, and stops the false alarm on phone photos. Known APP names: JFIF, JFXX, Exif, XMP (and its extension), ICC_PROFILE, MPF, FlashPix, Ducky, Photoshop 3.0 and Adobe. The MPF index is read like EXIF (a TIFF header and tagged entries, in either byte order); an index that points outside the file is ignored, and the first picture that isn't exactly where the index says ends the trust. MPF pictures get a full scan of their own, hidden files included, so a thumbnail inside one reads as a thumbnail. Claude's additions: the `binwalk -e` advice now comes only when something suspicious was found, not for a lone thumbnail or MPF picture; the copy of an unknown APP segment skips the hidden-files check, since the outer file's already covered those bytes; and `photo.jpg` (Step 3's sample, a JPEG start plus random bytes) is now rightly called damaged, so the old test that wanted no warning at all on it checks only for a wrong-extension warning. Tried on JPEGs a real encoder wrote (Pillow: baseline, progressive with 10 scans, restart markers, a comment): no false problems. A progressive JPEG's summary line lists every scan (`SOS, DHT, SOS, ...`): long, but accurate. Not in this step: EXIF fields and GPS (Step 24), and the lowered-height trick (Backlog).
 
 ### Phase 6: Outside tools → v0.6
 
@@ -392,6 +395,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 - **Password wordlists such as rockyou (Isaac raised it on 2026-12-02):** when a scan meets a locked zip (Step 17) or a steghide file (Step 26), optionally try passwords from a wordlist like `rockyou.txt`. The design so far deliberately guesses nothing beyond passwords found in the same scan, so this would be a separate opt-in (a `--wordlist` option, say). Ties into stegseek, which does exactly this for steghide
 - **Isaac's idea (2026-11-27): files with lots of files inside.** A concern for scans of such files. Isaac's idea, optional and to be worked out later: an option the user can switch on for a more detailed search on every subfile. What happens today, seen on `disko-1.dd.gz` (a 50 MB disk image): the hidden files check copies each file it finds from its signature to the end of the parent (`target.data[offset:]` in `checks/hidden_files.py`), not to that file's own end. The disk holds 631 signatures (439 PNG, 185 ELF, 3 zip, 3 gzip, 1 JPEG) and the first 20 are followed; the PNGs are 106 bytes to 15 KB, but each copy was about 47 MB, so the same stretch of disk was scanned 19 times (956 MB of copies in memory, 1 min 40 s in WSL). For later: `END_FINDERS` (used for data after the end, and by pixel bits) knows where PNG, JPEG, PDF and zip files end; ELF, gzip, 7-Zip, RAR, SQLite and GIF have no end marker
 - Wider pixel scan: zsteg also looks for zlib data inside each reading, for OpenStego's signature, and at "prime" pixels only. Not built; wrapping zsteg in Step 27 would cover them
+- JPEG lowered-height trick: a challenge can lower the height in the frame header (SOF) so viewers show only the top of the picture. Unlike a PNG (Step 19) there is no checksum to prove the real height, so the tool would have to save a taller copy for you to look at
 
 ## 8. Improvements
 
@@ -516,6 +520,13 @@ those get fixed as they're found. Anyone can add a line; Isaac decides when one 
 | 2026-12-02 | Text in any language in UTF-8, and UTF-16, count as text (`text (UTF-8)`, `text (UTF-16)`); UTF-16 is turned into UTF-8 before decoding; plain English stays `text` | Isaac's choice (v0.4 fix 2). Chinese (UTF-8) and UTF-16 files were called "unknown data", got a false wrong-extension warning, and were never decoded | 3, 14 |
 | 2026-12-02 | A JPEG inside a photo's own EXIF/APP header is the thumbnail: a note not a warning, cut at its own end, scanned, and saved as `<name>.thumbnail.jpg` | Isaac's choice (v0.4 fix 3). Almost every camera photo carries one, reported until now as a hidden JPEG and copied nearly whole. An edited photo can keep its old thumbnail, so it is still shown and saved to compare | 16 |
 | 2026-12-02 | PNG chunks that real programs and newer standards write (Apple `iDOT`, ImageMagick `vpAg`, the 2025 HDR chunks `cLLI`/`mDCV`, registered extensions, C2PA, Android nine-patch) are trusted; a fixed-size chunk at the wrong size is still warned about | Isaac's choice (v0.4 fix 4). Every macOS screenshot carries `iDOT` and was being called "made-up" | 18 |
+| 2026-12-02 | A new check, jpeg_segments: one summary line, every comment shown and decoded, then any problem | Isaac's choice. Isaac chose the PNG chunks check's look (Step 18): the structure at a glance, and comments are a classic hiding place | 23 |
+| 2026-12-02 | An APP segment with a name the tool doesn't know gets a note, and its contents are scanned as their own block | Isaac's choice. Camera makers write their own APP segments, so a warning would go off on ordinary photos | 23 |
+| 2026-12-02 | Pictures after the end marker are trusted only when a phone's MPF index lists them exactly where and as big as they are; anything else after the end still warns | Isaac's choice. Stops the false alarm on phone photos (depth maps, HDR gain maps, stereo pairs) without letting a made-up index hide data | 23 |
+| 2026-12-02 | PLAN.md names the repository file-flagscan | Isaac's choice. Isaac renamed the GitHub repository on 2026-12-02 | 23 |
+| 2026-12-02 | The `binwalk -e` advice comes only when something suspicious was found | Claude's choice. A thumbnail or an MPF picture alone is normal, so advice to dig was noise | 23 |
+| 2026-12-02 | MPF pictures get a full scan of their own, hidden files included | Claude's choice. Nothing in the outer file's scan looks inside them, and a thumbnail inside one should read as a thumbnail | 23 |
+| 2026-12-02 | The old test wanting no warning at all on photo.jpg now checks only for a wrong-extension warning | Claude's choice. photo.jpg is a JPEG start plus random bytes, which the new check rightly calls damaged | 23 |
 
 ## 10. Plan change log
 
@@ -535,6 +546,7 @@ those get fixed as they're found. Anyone can add a line; Isaac decides when one 
 | 2026-12-02 | v0.4 review at Isaac's request ("revise v0.4, see if there is any bug"): ten bugs found. Isaac: fix the first four now. They change finished steps: decoding long texts (Steps 9 and 10), what counts as text (Steps 3 and 14), the EXIF thumbnail in photos (Step 16) and PNG chunks that real programs write (Step 18). Each fix gets Isaac's decisions first, a sample and a test, on the branch `fix-v0.4-review` |
 | 2026-12-02 | New section 8, "Improvements", for later tidy-ups that aren't wrong answers (Isaac's choice); bugs 5 to 10 from the v0.4 review moved there from the Backlog. Decision log, Plan change log and the old-build map became sections 9, 10 and 11 |
 | 2026-12-02 | Order change: Step 23 (JPEG structure) comes now, before Step 26 (steghide), at Isaac's pick ("continue on step 23"). Nothing else moves |
+| 2026-12-02 | Isaac renamed the GitHub repository from `ctf-file-flagscan` to `file-flagscan`; D2, D4 and the Repository line now use the new name |
 
 ## 11. Where the old build did each thing
 
