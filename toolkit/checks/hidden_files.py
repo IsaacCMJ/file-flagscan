@@ -88,6 +88,24 @@ def zip_end(data):
 END_FINDERS = {"png": png_end, "jpg": jpeg_end, "pdf": pdf_end, "zip": zip_end}
 
 
+def jpeg_app_ranges(data):
+    """The byte ranges of a JPEG's APPn header segments (FF E0 to FF EF), where a camera or phone
+    keeps its small preview. A JPEG signature inside one of these is a thumbnail, not a hidden file."""
+    ranges, position = [], 2
+    while position + 4 <= len(data) and data[position] == 0xFF:
+        marker = data[position + 1]
+        if marker == 0x01 or 0xD0 <= marker <= 0xD9:   # markers that carry no length
+            position += 2
+            continue
+        length = struct.unpack(">H", data[position + 2:position + 4])[0]
+        if 0xE0 <= marker <= 0xEF:
+            ranges.append((position + 4, position + 2 + length))
+        if marker == 0xDA:   # start of the image data: the header is over
+            break
+        position += 2 + length
+    return ranges
+
+
 def _child(parent, new_name, data, where):
     # the parent's scan already covered every signature in these bytes, so the copy isn't searched again
     return Target(name=new_name, data=data, origin=f"{parent.name}, {where}", skip_checks=("hidden_files",))
@@ -97,7 +115,7 @@ def _child(parent, new_name, data, where):
 def hidden_files(target, context):
     type_key, description = identify(target.data)
     stem = os.path.basename(target.name).rsplit(".", 1)[0]
-    findings = []
+    findings, thumbs = [], []
 
     after_end_at = None
     finder = END_FINDERS.get(type_key)
@@ -115,7 +133,27 @@ def hidden_files(target, context):
                                 data=_child(target, new_name, extra, f"after the end, offset 0x{end:x}")))
 
     if type_key not in ARCHIVES:
-        hits = [match for match in _INSIDE.finditer(target.data) if match.start() > 0 and match.start() != after_end_at]
+        app_ranges = jpeg_app_ranges(target.data) if type_key == "jpg" else []
+        all_hits = [match for match in _INSIDE.finditer(target.data)
+                    if match.start() > 0 and match.start() != after_end_at]
+        hits = []
+        for match in all_hits:
+            extension = INSIDE_SIGNATURES[match.lastindex - 1][1]
+            if extension == "jpg" and any(start <= match.start() < end for start, end in app_ranges):
+                thumbs.append(match)   # a JPEG inside the photo's own header is the EXIF thumbnail
+            else:
+                hits.append(match)
+        for match in thumbs:
+            offset = match.start()
+            thumbnail = target.data[offset:]
+            end = jpeg_end(thumbnail)
+            thumbnail = thumbnail[:end] if end else thumbnail
+            new_name = f"{stem}.thumbnail.jpg"
+            findings.append(Finding(Kind.NOTE, f"EXIF thumbnail, {len(thumbnail):,} bytes: compare it with the photo, "
+                                    "an edited photo can keep its old thumbnail", check="hidden_files",
+                                    where=f"offset 0x{offset:x}"))
+            findings.append(Finding(Kind.DATA, f"the thumbnail: {new_name}", check="hidden_files", save_as=new_name,
+                                    data=_child(target, new_name, thumbnail, "EXIF thumbnail")))
         most = context.config.get("limits", {}).get("hidden", DEFAULT_MAX_HIDDEN)
         for match in hits[:most]:
             _, extension, inner_description = INSIDE_SIGNATURES[match.lastindex - 1]
@@ -132,8 +170,9 @@ def hidden_files(target, context):
     if findings:
         findings.append(Finding(Kind.NEXT, f"To save what was found inside to disk: binwalk -e {target.name}",
                                 check="hidden_files"))
-        inside = sum(1 for finding in findings if finding.kind is Kind.DATA) - (after_end_at is not None)
+        inside = sum(1 for finding in findings if finding.kind is Kind.DATA) - (after_end_at is not None) - len(thumbs)
         parts = ([f"{inside} file{'s' if inside != 1 else ''} inside"] if inside else []) + \
+                ([f"{len(thumbs)} EXIF thumbnail{'s' if len(thumbs) != 1 else ''}"] if thumbs else []) + \
                 (["extra data after the end"] if after_end_at is not None else [])
         findings.insert(0, step("hidden_files", " and ".join(parts) + " (see below)" if parts
                                 else "nothing followed (see below)"))

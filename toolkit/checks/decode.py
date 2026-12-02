@@ -1,6 +1,7 @@
 """Check: decodes encoded text (base64, hex, binary...) and looks for flags in the result."""
-from ..decoding import (DECODERS, DEFAULT_CHAIN, decoder_outcome, known_starts, pieces, search,
-                        xor_outcome)
+from ..decoding import (DECODERS, DEFAULT_CHAIN, DEFAULT_PIECES, decoder_outcome, known_starts,
+                        ordered_pieces, search, xor_outcome)
+from ..filetype import to_utf8
 from ..model import Finding, Kind
 from . import check, step
 from .flag_search import flag_pattern
@@ -31,7 +32,8 @@ def decode_findings(data, context, check_name, where_is=None, steps=False):
     where_is = where_is or (lambda where: where)
     tally = {} if steps else None
     findings, flags_seen, readable = [], set(), []
-    to_try = pieces(data)
+    all_pieces = ordered_pieces(data)
+    to_try = all_pieces[:limits.get("pieces", DEFAULT_PIECES)]
     for where, piece in to_try:
         found_here = []
         for flag, path in search(piece, pattern, max_chain, starts, found_here, tally):
@@ -59,6 +61,11 @@ def decode_findings(data, context, check_name, where_is=None, steps=False):
                          check=check_name) for item in DECODERS]
         lines.append(Finding(Kind.STEP, f"XOR (on decoded bytes): {xor_outcome(tally.get('xor', {}))}",
                              check=check_name))
+        left_out = len(all_pieces) - len(to_try)
+        if left_out:
+            lines.append(Finding(Kind.STEP, f"Decode: tried {len(to_try):,} of {len(all_pieces):,} lines and words, "
+                                 "the encoded-looking ones first ('pieces' under [limits] in flagscan.toml)",
+                                 check=check_name))
         findings = lines + findings
     return findings
 
@@ -66,4 +73,5 @@ def decode_findings(data, context, check_name, where_is=None, steps=False):
 @check("decode", about="Decodes encoded text (base64, hex, caesar, xor...): finds flags and readable messages",
        types=("text",))
 def decode(target, context):
-    return decode_findings(target.data, context, "decode", steps=True)
+    # a UTF-16 text file (Windows "Unicode") is turned into UTF-8 first, so the decoders can read it
+    return decode_findings(to_utf8(target.data), context, "decode", steps=True)

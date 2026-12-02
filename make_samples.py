@@ -691,6 +691,50 @@ SAMPLES += [
 ]
 
 
+# v0.4 review fixes (2026-12-02)
+
+def buried_base64(flag, before=400, after=200):
+    """A log file of ordinary lines with a base64 flag on one line deep inside it. With `before`
+    plus `after` over the 500-piece limit, it also proves the encoded line is tried before the cap."""
+    lines = [f"2026-11-30 12:00:{n % 60:02d} service {n} started normally and handled the request"
+             for n in range(before + after)]
+    lines[before] = base64.b64encode(flag).decode()
+    return ("\n".join(lines) + "\n").encode("ascii")
+
+
+def jpeg_with_thumbnail(thumbnail):
+    """A JPEG shaped like a camera photo: an APP1 (Exif) segment holding a small JPEG thumbnail,
+    then the main image. `thumbnail` is the small JPEG's bytes."""
+    payload = b"Exif\x00\x00" + thumbnail
+    app1 = b"\xff\xe1" + struct.pack(">H", 2 + len(payload)) + payload
+    main = jpeg_bytes()
+    return main[:2] + app1 + main[2:]   # after the FF D8 start marker, before the rest
+
+
+SAMPLES += [
+    # Fix 1: a base64 flag far enough down a long log that the old 300-piece limit missed it
+    Sample("buried_base64.txt", buried_base64(b"sample{deep_in_the_log}"), "text",
+           ["sample{deep_in_the_log}"], "a base64 flag on line 400 of a 600-line log", "base64"),
+    # Fix 2: text that isn't plain ASCII still counts as text and is still decoded
+    Sample("utf8_chinese.txt",
+           ("旗幟藏在這裏：" + base64.b64encode(b"sample{utf8_is_text}").decode() + "\n完\n").encode("utf-8"),
+           "text (UTF-8)", ["sample{utf8_is_text}"], "a base64 flag in a UTF-8 file with Chinese text", "base64"),
+    Sample("utf16_flag.txt",
+           ("a note, then the flag\n" + base64.b64encode(b"sample{utf16_is_text}").decode() + "\n").encode("utf-16"),
+           "text (UTF-16)", ["sample{utf16_is_text}"], "a base64 flag in a UTF-16 file (turned into UTF-8 to decode)",
+           "base64"),
+    # Fix 3: the EXIF thumbnail in a photo is noted, not reported as a hidden JPEG
+    Sample("photo_with_thumb.jpg", jpeg_with_thumbnail(jpeg_bytes()), "JPEG image", [],
+           "a JPEG carrying a small JPEG thumbnail in its EXIF header, like a camera photo",
+           inside={"photo_with_thumb.thumbnail.jpg": []}),
+    # Fix 4: PNG chunks real programs write are not called "made-up"
+    Sample("png_apple_idot.png", png_bytes(extra=_png_chunk(b"iDOT", bytes(28))), "PNG image", [],
+           "a PNG with Apple's iDOT chunk (28 bytes), as in every macOS screenshot"),
+    Sample("png_bad_idot.png", png_bytes(extra=_png_chunk(b"iDOT", bytes(10))), "PNG image", [],
+           "a PNG with an iDOT chunk of the wrong size (10, not 28): still suspicious"),
+]
+
+
 def build(folder=SAMPLES_DIR):
     """Write every sample into the folder and return the folder."""
     folder = Path(folder)

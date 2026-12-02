@@ -40,6 +40,75 @@ DESCRIPTIONS.update({"bmp": "BMP image", "wav": "WAV audio", "exe": "Windows pro
 _READABLE = bytes(range(32, 127)) + b"\t\n\r"
 
 
+def _texty(text):
+    """Whether decoded text is really text: almost no control characters or replacement marks."""
+    if not text:
+        return False
+    bad = sum(1 for char in text if ord(char) < 32 and char not in "\t\n\r") + text.count("�")
+    return bad / len(text) <= 0.05
+
+
+def _utf16_text(data):
+    """The UTF-16 flavour ('utf-16' for a file with a byte-order mark, else 'utf-16-le'/'utf-16-be')
+    when the data reads as UTF-16 text, otherwise None.
+
+    A file written in UTF-16 stores every character as two bytes. For the ASCII range that means a
+    zero for the high byte of each pair, so a strong, regular run of zeros (all on one side of each
+    pair) gives it away even without a byte-order mark."""
+    sample = data[:4096]
+    sample = sample[:len(sample) // 2 * 2]   # whole 2-byte units only
+    if len(sample) < 4:
+        return None
+    if sample[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        flavour = "utf-16"   # the mark says which way round the bytes go
+    else:
+        units = len(sample) // 2
+        high_le = sum(1 for i in range(1, len(sample), 2) if sample[i] == 0)   # high byte of a little-endian unit
+        high_be = sum(1 for i in range(0, len(sample), 2) if sample[i] == 0)   # high byte of a big-endian unit
+        if high_le >= units * 0.6 and high_be <= units * 0.1:
+            flavour = "utf-16-le"
+        elif high_be >= units * 0.6 and high_le <= units * 0.1:
+            flavour = "utf-16-be"
+        else:
+            return None
+    try:
+        text = sample.decode(flavour)
+    except UnicodeDecodeError:
+        text = sample.decode(flavour, "ignore")
+    return flavour if _texty(text) else None
+
+
+def _is_ascii_text(data):
+    """Plain text in the ASCII range: at least 95% of the first 4,096 bytes are readable."""
+    start = data[:4096]
+    return bool(start) and len(start.translate(None, _READABLE)) / len(start) <= 0.05
+
+
+def _is_utf8_text(data):
+    """Text in any language written in UTF-8 (with characters outside ASCII). Pure ASCII is left to
+    _is_ascii_text, so it stays plain "text"."""
+    start = data[:4096]
+    cut = len(start)
+    while cut and (start[cut - 1] & 0xC0) == 0x80:   # don't split a multi-byte character at the sample's edge
+        cut -= 1
+    if not any(byte >= 0x80 for byte in start[:cut]):
+        return False
+    try:
+        text = start[:cut].decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return _texty(text)
+
+
+def to_utf8(data):
+    """A text file's bytes as UTF-8. UTF-16 is converted so the decoders can read it (otherwise every
+    other byte is a zero and nothing matches); anything else is returned unchanged."""
+    flavour = _utf16_text(data)
+    if flavour:
+        return data[:len(data) // 2 * 2].decode(flavour, "ignore").encode("utf-8")
+    return data
+
+
 def _special(data):
     """Types whose signature needs more than one fixed run of bytes."""
     if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
@@ -63,10 +132,12 @@ def identify(data):
         return key, DESCRIPTIONS[key]
     if not data:
         return "unknown", "empty file"
-    start = data[:4096]
-    unreadable = len(start.translate(None, _READABLE))  # deletes the readable bytes; the rest is unreadable
-    if unreadable / len(start) <= 0.05:
+    if _utf16_text(data):
+        return "text", "text (UTF-16)"
+    if _is_ascii_text(data):
         return "text", "text"
+    if _is_utf8_text(data):
+        return "text", "text (UTF-8)"
     return "unknown", "unknown data"
 
 

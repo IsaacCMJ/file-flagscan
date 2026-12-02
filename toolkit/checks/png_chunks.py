@@ -22,6 +22,26 @@ STANDARD_CHUNKS = {
 }
 TEXT_CHUNKS = (b"tEXt", b"zTXt", b"iTXt")
 
+# Chunks that aren't in the core PNG spec but are written by real programs or newer standards, so
+# they shouldn't be called "made-up". A number is the size that chunk always has: a different size
+# is suspicious and still gets warned about. None means the size varies, so any size is trusted.
+KNOWN_CHUNKS = {
+    b"cLLI": 8, b"mDCV": 24,                               # HDR light levels (PNG Third Edition, 2025)
+    b"iDOT": 28,                                           # Apple: in every macOS screenshot
+    b"vpAg": 9, b"oFFs": 9, b"sTER": 1,                    # ImageMagick virtual page; image offset; stereo flag
+    b"sCAL": None, b"pCAL": None, b"gIFg": None,           # registered extension chunks
+    b"gIFx": None, b"fRAc": None, b"dSIG": None,
+    b"caBX": None,                                         # C2PA / JUMBF provenance
+    b"npTc": None, b"npOl": None, b"npLb": None,           # Android nine-patch
+}
+
+
+def known_chunk(name, body):
+    """Whether a chunk's name is one a real program or standard writes (at an expected size, if it
+    has a fixed one). An unknown name, or a known name at the wrong fixed size, is not known."""
+    size = KNOWN_CHUNKS.get(name, False)
+    return size is None or size == len(body)
+
 
 def read_chunks(data):
     """Return ([(offset, name, body, checksum_ok)], where it stopped being followable or None)."""
@@ -101,7 +121,7 @@ def png_chunks(target, context):
                     findings.append(Finding(Kind.FLAG, match.group().decode("ascii"), check="png_chunks",
                                             where=f"text chunk '{key}'", how="compressed text"))
             findings += decode_findings(text, context, "png_chunks", lambda _: f"text chunk '{key}'")
-        elif name not in STANDARD_CHUNKS:
+        elif name not in STANDARD_CHUNKS and not known_chunk(name, body):
             kind = identify(body)
             extension = kind[0] if kind[0] not in ("unknown", "text") else ("txt" if kind[0] == "text" else "bin")
             new_name = f"{stem}_chunk_{label}.{extension}"

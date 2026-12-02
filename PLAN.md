@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Step 22 done, so Phase 4 (PNG) is complete: the end-of-phase run on real challenge files comes next, then v0.4; after that Step 26 (steghide) · **Version:** v0.3 on main, plus Steps 18 to 21, 25 and 33 (Step 22 waits on its branch) · **Last updated:** 2026-11-28
+> **Status:** v0.4 review done (2026-12-02): bugs 1 to 4 fixed on branch `fix-v0.4-review`; bugs 5 to 10 in the Backlog; next is Step 26 (steghide) · **Version:** v0.4 on main (Steps 1 to 22, 25 and 33; Isaac's branch `v0.4.1`) · **Last updated:** 2026-12-02
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -389,6 +389,14 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 - Report text that looks like the inside of a flag (symbol-words joined by underscores, such as `r0t_th1rteen`) as a possible flag when the prefix and braces are missing. Offered in Step 13; Isaac chose not to for now
 - Strings: a faster decoder search for binaries with thousands of strings (most of the time goes on XOR tries after rotations, which Isaac allowed in Step 12)
 - **Isaac's planned update (asked for on 2026-11-26; remind Isaac after Step 26):** besides decoding, encode the flag prefix in every encoding the tool knows and search a very large text for those encoded forms directly. That's much faster than decoding everything, like searching for known words. One thing to know when building it: base64 turns the same prefix into three different strings, depending on where in the text it starts, because base64 works in groups of 3 bytes
+- **Password wordlists such as rockyou (Isaac raised it on 2026-12-02):** when a scan meets a locked zip (Step 17) or a steghide file (Step 26), optionally try passwords from a wordlist like `rockyou.txt`. The design so far deliberately guesses nothing beyond passwords found in the same scan, so this would be a separate opt-in (a `--wordlist` option, say). Ties into stegseek, which does exactly this for steghide
+- **v0.4 review (2026-12-02), bugs 5 to 10, not yet fixed (Isaac fixed 1 to 4 first):**
+  - Chance file signatures in big data: the gzip or zip signature turns up by luck about once per ~130 MB of random or compressed data, so a large binary "contains a broken archive". Could ask for more of the header, or not carve signatures out of high-entropy data
+  - Archives have no cap on the total unpacked: each member under 50 MB is unpacked, so a zip of many 40 MB members can use gigabytes of memory (12 x 40 MB measured at 550 MB). Could cap the total, not just each member
+  - One "not followed" warning per item over the 200-item limit: a 300-file zip printed 101 lines. Could collapse them into one line
+  - The hidden-files signature scan is slow on big files (~5 s per 40 MB in WSL, about 5x on Windows). Could skip or sample it above some size
+  - The 500-strings limit and the 50 MB unpack cap read as "something looks wrong" in the progress line, though they are the tool's limits, not problems with the file. Could word them as a plain note
+  - `--text` with a value starting with "-" and no spaces (`--text "-QUJD"`) fails, because argparse reads it as an option; `--text=...` works
 - **Isaac's idea (2026-11-27): files with lots of files inside.** A concern for scans of such files. Isaac's idea, optional and to be worked out later: an option the user can switch on for a more detailed search on every subfile. What happens today, seen on `disko-1.dd.gz` (a 50 MB disk image): the hidden files check copies each file it finds from its signature to the end of the parent (`target.data[offset:]` in `checks/hidden_files.py`), not to that file's own end. The disk holds 631 signatures (439 PNG, 185 ELF, 3 zip, 3 gzip, 1 JPEG) and the first 20 are followed; the PNGs are 106 bytes to 15 KB, but each copy was about 47 MB, so the same stretch of disk was scanned 19 times (956 MB of copies in memory, 1 min 40 s in WSL). For later: `END_FINDERS` (used for data after the end, and by pixel bits) knows where PNG, JPEG, PDF and zip files end; ELF, gzip, 7-Zip, RAR, SQLite and GIF have no end marker
 - Wider pixel scan: zsteg also looks for zlib data inside each reading, for OpenStego's signature, and at "prime" pixels only. Not built; wrapping zsteg in Step 27 would cover them
 
@@ -497,6 +505,10 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-28 | In the other directions, results that only read once reversed are left out | Claude's choice. A direction that runs backwards gives every normally hidden message backwards | 22 |
 | 2026-11-28 | Bits are packed with lookup tables, a column of values at a time | Claude's choice. 1.4 to 5 times faster than building each reading as text; tested against the plain way | 22 |
 | 2026-11-28 | Samples can be marked profile="full", and every sample is also scanned with --profile full | Claude's choice. A flag only the full profile finds needs its own expectation, and 2,000 readings must not invent flags | 22 |
+| 2026-12-02 | Decoding a long text tries the whole text, then the encoded-looking lines and runs, then the rest in file order, up to 500 pieces (`pieces` under [limits]); a step line says how many were tried and left out | Isaac's choice (v0.4 fix 1). The old 300-piece cap silently missed a base64 flag on line 500 of a 1,000-line log; the encoded-looking pieces are now tried first and the limit is visible | 9, 10 |
+| 2026-12-02 | Text in any language in UTF-8, and UTF-16, count as text (`text (UTF-8)`, `text (UTF-16)`); UTF-16 is turned into UTF-8 before decoding; plain English stays `text` | Isaac's choice (v0.4 fix 2). Chinese (UTF-8) and UTF-16 files were called "unknown data", got a false wrong-extension warning, and were never decoded | 3, 14 |
+| 2026-12-02 | A JPEG inside a photo's own EXIF/APP header is the thumbnail: a note not a warning, cut at its own end, scanned, and saved as `<name>.thumbnail.jpg` | Isaac's choice (v0.4 fix 3). Almost every camera photo carries one, reported until now as a hidden JPEG and copied nearly whole. An edited photo can keep its old thumbnail, so it is still shown and saved to compare | 16 |
+| 2026-12-02 | PNG chunks that real programs and newer standards write (Apple `iDOT`, ImageMagick `vpAg`, the 2025 HDR chunks `cLLI`/`mDCV`, registered extensions, C2PA, Android nine-patch) are trusted; a fixed-size chunk at the wrong size is still warned about | Isaac's choice (v0.4 fix 4). Every macOS screenshot carries `iDOT` and was being called "made-up" | 18 |
 
 ## 9. Plan change log
 
@@ -513,6 +525,7 @@ Ideas that aren't scheduled. Anyone can add a line. Isaac decides when one becom
 | 2026-11-26 | New Step 33, "Progress report", at Isaac's request: the report shows every step taken and its outcome (Isaac's example: `Base64 Decode: Nothing spotted`). It sits in Phase 8 with the other output steps but is done now, before Step 26, because every later step will report itself through it. Phase 8's other steps moved up one number (Save and export is now Step 34) |
 | 2026-11-27 | New rule under "Changing the plan": a step done early keeps its number, and branches merge in the order they were built (Isaac's choice), so main gets Steps 20, 21, 25, 33 in that order |
 | 2026-11-28 | Order change: Step 22 (wider pixel scan) comes now, before Step 26 (steghide), at Isaac's pick ("Today: step 22"). Nothing else moves |
+| 2026-12-02 | v0.4 review at Isaac's request ("revise v0.4, see if there is any bug"): ten bugs found. Isaac: fix the first four now. They change finished steps: decoding long texts (Steps 9 and 10), what counts as text (Steps 3 and 14), the EXIF thumbnail in photos (Step 16) and PNG chunks that real programs write (Step 18). Each fix gets Isaac's decisions first, a sample and a test, on the branch `fix-v0.4-review` |
 
 ## 10. Where the old build did each thing
 
