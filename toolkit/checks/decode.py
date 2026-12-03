@@ -1,6 +1,6 @@
 """Check: decodes encoded text (base64, hex, binary...) and looks for flags in the result."""
-from ..decoding import (DECODERS, DEFAULT_CHAIN, DEFAULT_PIECES, decoder_outcome, known_starts,
-                        ordered_pieces, search, xor_outcome)
+from ..decoding import (DECODERS, DEFAULT_CHAIN, DEFAULT_PIECES, decoder_outcome, first_pieces, known_starts,
+                        search, xor_outcome)
 from ..filetype import to_utf8
 from ..model import Finding, Kind
 from . import check, step
@@ -17,13 +17,15 @@ def _preview(data, limit=100):
     return line if len(line) <= limit else line[:limit] + "..."
 
 
-def decode_findings(data, context, check_name, where_is=None, steps=False):
+def decode_findings(data, context, check_name, where_is=None, steps=False, limit=None):
     """Run the decoder search over a piece of text and return what it found as Findings:
     a flag for every flag reached, then the decoded results that read most like language.
 
     Other checks call this for text they have dug out (a PNG comment, for example).
     `where_is` turns the search's own "line 2" into something more useful to the reader.
     With `steps`, it also returns a progress line for every decoder, saying what it did.
+    `limit` is the most pieces to try, when a caller shares one budget over many texts; by
+    default it's 'pieces' under [limits].
     """
     pattern = flag_pattern(context.prefix)
     starts = known_starts(context.prefix)
@@ -32,8 +34,7 @@ def decode_findings(data, context, check_name, where_is=None, steps=False):
     where_is = where_is or (lambda where: where)
     tally = {} if steps else None
     findings, flags_seen, readable = [], set(), []
-    all_pieces = ordered_pieces(data)
-    to_try = all_pieces[:limits.get("pieces", DEFAULT_PIECES)]
+    to_try, total, exact = first_pieces(data, limits.get("pieces", DEFAULT_PIECES) if limit is None else limit)
     for where, piece in to_try:
         found_here = []
         for flag, path in search(piece, pattern, max_chain, starts, found_here, tally):
@@ -61,9 +62,12 @@ def decode_findings(data, context, check_name, where_is=None, steps=False):
                          check=check_name) for item in DECODERS]
         lines.append(Finding(Kind.STEP, f"XOR (on decoded bytes): {xor_outcome(tally.get('xor', {}))}",
                              check=check_name))
-        left_out = len(all_pieces) - len(to_try)
-        if left_out:
-            lines.append(Finding(Kind.STEP, f"Decode: tried {len(to_try):,} of {len(all_pieces):,} lines and words, "
+        if exact and total > len(to_try):
+            lines.append(Finding(Kind.STEP, f"Decode: tried {len(to_try):,} of {total:,} lines and words, "
+                                 "the encoded-looking ones first ('pieces' under [limits] in flagscan.toml)",
+                                 check=check_name))
+        elif not exact:   # a big text: its pieces weren't all counted, its lines were
+            lines.append(Finding(Kind.STEP, f"Decode: tried {len(to_try):,} pieces of a text with {total:,} lines, "
                                  "the encoded-looking ones first ('pieces' under [limits] in flagscan.toml)",
                                  check=check_name))
         findings = lines + findings

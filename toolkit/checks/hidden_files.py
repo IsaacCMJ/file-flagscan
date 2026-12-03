@@ -11,6 +11,7 @@ import re
 import struct
 
 from ..filetype import identify
+from ..jpeg import EOI, SOS, walk
 from ..model import Finding, Kind, Target
 from . import check, step
 
@@ -49,24 +50,18 @@ def png_end(data):
 
 
 def jpeg_end(data):
-    """Where a JPEG officially ends: just after the FF D9 that closes its image data."""
-    position = 2
-    while position + 4 <= len(data):
-        if data[position] != 0xFF:
-            return None
-        marker = data[position + 1]
-        if marker == 0xFF:                                   # padding
-            position += 1
-        elif marker in (0x01, 0xD8) or 0xD0 <= marker <= 0xD7:   # markers with no length
-            position += 2
-        elif marker == 0xD9:
-            return position + 2
-        else:
-            length = struct.unpack(">H", data[position + 2:position + 4])[0]
-            if marker == 0xDA:   # start of the image data, which runs until the end marker
-                end = data.find(b"\xff\xd9", position + 2 + length)
-                return end + 2 if end != -1 else None
-            position += 2 + length
+    """Where a JPEG officially ends: just after the FF D9 that closes its image data. The header is
+    walked like everywhere else (toolkit/jpeg.py: fill bytes and junk between segments are stepped
+    over); the image data after the start-of-scan segment runs until the first FF D9."""
+    segments = walk(data, header_only=True).segments
+    if not segments:
+        return None
+    offset, marker, body = segments[-1]
+    if marker == EOI:
+        return offset + 2
+    if marker == SOS:
+        end = data.find(b"\xff\xd9", offset + 4 + len(body))
+        return end + 2 if end != -1 else None
     return None
 
 
@@ -88,22 +83,32 @@ def zip_end(data):
 END_FINDERS = {"png": png_end, "jpg": jpeg_end, "pdf": pdf_end, "zip": zip_end}
 
 
+def _app_segments(data):
+    """A JPEG's APPn header segments (FF E0 to FF EF) as [(where the body starts, marker, body)]."""
+    return [(offset + 4, marker, body) for offset, marker, body in walk(data, header_only=True).segments
+            if 0xE0 <= marker <= 0xEF]
+
+
 def jpeg_app_ranges(data):
     """The byte ranges of a JPEG's APPn header segments (FF E0 to FF EF), where a camera or phone
     keeps its small preview. A JPEG signature inside one of these is a thumbnail, not a hidden file."""
-    ranges, position = [], 2
-    while position + 4 <= len(data) and data[position] == 0xFF:
-        marker = data[position + 1]
-        if marker == 0x01 or 0xD0 <= marker <= 0xD9:   # markers that carry no length
-            position += 2
-            continue
-        length = struct.unpack(">H", data[position + 2:position + 4])[0]
-        if 0xE0 <= marker <= 0xEF:
-            ranges.append((position + 4, position + 2 + length))
-        if marker == 0xDA:   # start of the image data: the header is over
-            break
-        position += 2 + length
-    return ranges
+    return [(start, start + len(body)) for start, _, body in _app_segments(data)]
+
+
+# Which APP segment a thumbnail sits in says what kept it there
+THUMBNAIL_KINDS = [(0xE1, b"Exif\x00", "EXIF thumbnail"), (0xED, b"Photoshop 3.0\x00", "Photoshop thumbnail"),
+                   (0xED, b"Adobe_Photoshop2.5", "Photoshop thumbnail"), (0xE2, b"FPXR\x00", "FlashPix preview")]
+
+
+def _thumbnail_kind(segments, offset):
+    """What a thumbnail found at `offset` is called, from the APP segment it sits in."""
+    for start, marker, body in segments:
+        if start <= offset < start + len(body):
+            for kind_marker, name_start, kind in THUMBNAIL_KINDS:
+                if marker == kind_marker and body.startswith(name_start):
+                    return kind
+            return f"thumbnail in the APP{marker - 0xE0} segment"
+    return "thumbnail"
 
 
 def mpf_pictures(data):
@@ -113,18 +118,9 @@ def mpf_pictures(data):
 
     Phones store a depth map or an HDR gain map, and 3D cameras the second half of a stereo pair,
     after the main picture's end marker. The index says exactly where each one sits."""
-    position = 2
-    while position + 4 <= len(data) and data[position] == 0xFF:
-        marker = data[position + 1]
-        if marker == 0x01 or 0xD0 <= marker <= 0xD9:
-            position += 2
-            continue
-        length = struct.unpack(">H", data[position + 2:position + 4])[0]
-        if marker == 0xE2 and data[position + 4:position + 8] == b"MPF\x00":
-            return _mpf_index(data, position + 8, data[position + 8:position + 2 + length])
-        if marker == 0xDA:
-            break
-        position += 2 + length
+    for start, marker, body in _app_segments(data):
+        if marker == 0xE2 and body.startswith(b"MPF\x00"):
+            return _mpf_index(data, start + 4, body[4:])
     return []
 
 
@@ -170,7 +166,7 @@ def _child(parent, new_name, data, where):
 def hidden_files(target, context):
     type_key, description = identify(target.data)
     stem = os.path.basename(target.name).rsplit(".", 1)[0]
-    findings, thumbs, mpf = [], [], []
+    findings, thumbs, thumb_kinds, mpf = [], [], [], []
 
     after_end_at = None
     finder = END_FINDERS.get(type_key)
@@ -210,28 +206,31 @@ def hidden_files(target, context):
                                     data=_child(target, new_name, extra, f"after the end, offset 0x{start:x}")))
 
     if type_key not in ARCHIVES:
-        app_ranges = jpeg_app_ranges(target.data) if type_key == "jpg" else []
+        app_segments = _app_segments(target.data) if type_key == "jpg" else []
         all_hits = [match for match in _INSIDE.finditer(target.data)
                     if match.start() > 0 and match.start() != after_end_at
                     and not any(low <= match.start() < high for low, high in mpf)]   # MPF pictures scan themselves
         hits = []
         for match in all_hits:
             extension = INSIDE_SIGNATURES[match.lastindex - 1][1]
-            if extension == "jpg" and any(start <= match.start() < end for start, end in app_ranges):
-                thumbs.append(match)   # a JPEG inside the photo's own header is the EXIF thumbnail
+            if extension == "jpg" and any(start <= match.start() < start + len(body) for start, _, body in app_segments):
+                thumbs.append(match)   # a JPEG inside the photo's own header is a thumbnail (EXIF's, Photoshop's...)
             else:
                 hits.append(match)
-        for match in thumbs:
+        for number, match in enumerate(thumbs, 1):
             offset = match.start()
             thumbnail = target.data[offset:]
             end = jpeg_end(thumbnail)
             thumbnail = thumbnail[:end] if end else thumbnail
-            new_name = f"{stem}.thumbnail.jpg"
-            findings.append(Finding(Kind.NOTE, f"EXIF thumbnail, {len(thumbnail):,} bytes: compare it with the photo, "
+            kind = _thumbnail_kind(app_segments, offset)
+            thumb_kinds.append(kind)
+            # numbered from the second on, so two thumbnails (EXIF's and Photoshop's) don't overwrite each other
+            new_name = f"{stem}.thumbnail{number if number > 1 else ''}.jpg"
+            findings.append(Finding(Kind.NOTE, f"{kind}, {len(thumbnail):,} bytes: compare it with the photo, "
                                     "an edited photo can keep its old thumbnail", check="hidden_files",
                                     where=f"offset 0x{offset:x}"))
             findings.append(Finding(Kind.DATA, f"the thumbnail: {new_name}", check="hidden_files", save_as=new_name,
-                                    data=_child(target, new_name, thumbnail, "EXIF thumbnail")))
+                                    data=_child(target, new_name, thumbnail, kind)))
         most = context.config.get("limits", {}).get("hidden", DEFAULT_MAX_HIDDEN)
         for match in hits[:most]:
             _, extension, inner_description = INSIDE_SIGNATURES[match.lastindex - 1]
@@ -252,8 +251,9 @@ def hidden_files(target, context):
                                     check="hidden_files"))
         inside = (sum(1 for finding in findings if finding.kind is Kind.DATA) - (after_end_at is not None)
                   - len(thumbs) - len(mpf))
+        thumb_word = "EXIF thumbnail" if all(kind == "EXIF thumbnail" for kind in thumb_kinds) else "thumbnail"
         parts = ([f"{inside} file{'s' if inside != 1 else ''} inside"] if inside else []) + \
-                ([f"{len(thumbs)} EXIF thumbnail{'s' if len(thumbs) != 1 else ''}"] if thumbs else []) + \
+                ([f"{len(thumbs)} {thumb_word}{'s' if len(thumbs) != 1 else ''}"] if thumbs else []) + \
                 ([f"{len(mpf)} MPF picture{'s' if len(mpf) != 1 else ''}"] if mpf else []) + \
                 (["extra data after the end"] if after_end_at is not None else [])
         findings.insert(0, step("hidden_files", " and ".join(parts) + " (see below)" if parts

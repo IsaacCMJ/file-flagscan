@@ -907,6 +907,121 @@ SAMPLES += [
 ]
 
 
+# v0.5 review fixes (2026-12-02)
+
+# GPS degrees stored as whole numbers (SHORT and LONG) instead of fractions, as some cameras and
+# hand-made files do: 22 deg 16' 45" N, 114 deg 9' 46" E, 15 m up
+GPS_WHOLE_NUMBERS = [(0x01, 2, "N"), (0x02, 3, [22, 16, 45]), (0x03, 2, "E"), (0x04, 4, [114, 9, 46]),
+                     (0x06, 3, [15])]
+
+
+def exif_with_thumbnail(ifd0, thumbnail):
+    """An EXIF block whose IFD1 points at a JPEG thumbnail stored right after its directories, the
+    way cameras write it (JPEGInterchangeFormat is where it starts, ...Length its size)."""
+    def tiff(at):
+        return exif_bytes(ifd0, thumbnail=[(0x0201, 4, [at]), (0x0202, 4, [len(thumbnail)])])
+    return tiff(len(tiff(0))) + thumbnail   # the numbers don't change the directories' size
+
+
+def photoshop_thumbnail_segment(thumbnail):
+    """An APP13 segment the way Photoshop writes one: "Photoshop 3.0", then image resources, each
+    "8BIM", a 2-byte ID, a name (empty: two zero bytes) and a 4-byte size. Resource 0x040C is the
+    thumbnail: a 28-byte header (format, width, height, sizes, bits per pixel), then a small JPEG."""
+    resource = struct.pack(">IIIIIIHH", 1, 160, 120, 480, 480 * 120, len(thumbnail), 24, 1) + thumbnail
+    return jpeg_segment(0xED, b"Photoshop 3.0\x00" + b"8BIM" + struct.pack(">HH", 0x040C, 0)
+                        + struct.pack(">I", len(resource)) + resource + bytes(len(resource) % 2))
+
+
+def photoshop_photo(exif_thumbnail, photoshop_thumbnail):
+    """A JPEG saved by Photoshop: an EXIF thumbnail in APP1 and Photoshop's own in APP13."""
+    exif = exif_with_thumbnail([(0x0131, 2, "Adobe Photoshop 25.1 (Windows)")], exif_thumbnail)
+    whole = jpeg_parts()
+    return (whole[:20] + jpeg_segment(0xE1, b"Exif\x00\x00" + exif)
+            + photoshop_thumbnail_segment(photoshop_thumbnail) + whole[20:])   # after the JFIF header
+
+
+def photoshop_xmp(layer_text):
+    """XMP the way Photoshop writes it: its edit history and DerivedFrom as attributes of each record,
+    and the words typed on each text layer (photoshop:TextLayers). One history entry is written the
+    long way (rdf:parseType="Resource"), one text layer as a nested rdf:Description, and the packet
+    is padded with zero bytes, as some writers do."""
+    return ('<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            '<rdf:Description rdf:about="" xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"'
+            ' xmlns:stEvt="http://ns.adobe.com/xap/1.0/sType/ResourceEvent#"'
+            ' xmlns:stRef="http://ns.adobe.com/xap/1.0/sType/ResourceRef#"'
+            ' xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/">'
+            '<xmpMM:History><rdf:Seq>'
+            '<rdf:li stEvt:action="created" stEvt:when="2024-05-01T10:12:33+08:00"'
+            ' stEvt:softwareAgent="Adobe Photoshop 25.1 (Windows)"/>'
+            '<rdf:li rdf:parseType="Resource"><stEvt:action>saved</stEvt:action>'
+            '<stEvt:instanceID>xmp.iid:5f1e3c2a-8b4d-4c6e-9f0a-1b2c3d4e5f60</stEvt:instanceID>'
+            '<stEvt:when>2024-05-01T10:20:00+08:00</stEvt:when></rdf:li>'
+            '</rdf:Seq></xmpMM:History>'
+            '<xmpMM:DerivedFrom stRef:instanceID="xmp.iid:0a1b2c3d" stRef:documentID="xmp.did:4e5f6a7b"/>'
+            '<photoshop:TextLayers><rdf:Bag>'
+            '<rdf:li photoshop:LayerName="note" photoshop:LayerText="meet me at the old pier"/>'
+            f'<rdf:li><rdf:Description photoshop:LayerName="hint" photoshop:LayerText="{layer_text}"/></rdf:li>'
+            '</rdf:Bag></photoshop:TextLayers>'
+            '</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>').encode("utf-8") + bytes(64)
+
+
+def jpeg_with_junk(hidden):
+    """A JPEG with bytes that belong to no segment, which viewers skip: two stray bytes just before
+    its EXIF segment, and `hidden` between that segment and the quantization tables."""
+    exif = jpeg_segment(0xE1, b"Exif\x00\x00" + exif_bytes([(0x013B, 2, "Kt5")]))
+    whole = jpeg_parts()
+    return whole[:20] + b"\x12\x34" + exif + hidden + whole[20:]   # after the JFIF header
+
+
+def camera_photo(thumbnail, fill=0):
+    """A JPEG with an EXIF segment whose IFD1 points at a small JPEG thumbnail, as cameras write it,
+    with `fill` FF fill bytes before that segment's marker (the standard allows them)."""
+    exif = exif_with_thumbnail([(0x010F, 2, "Canon"), (0x0110, 2, "EOS 5D")], thumbnail)
+    whole = jpeg_parts()
+    return whole[:20] + b"\xff" * fill + jpeg_segment(0xE1, b"Exif\x00\x00" + exif) + whole[20:]
+
+
+def device_segments(comment):
+    """APP segments real devices write: GoPro's (APP6), Qualcomm's camera settings (APP7, many
+    Android phones), a C2PA content credential in a JUMBF box (APP11), and `comment` as a Unicode
+    comment (APP10: "UNICODE", a zero byte, then UTF-16 text, high byte first)."""
+    return (jpeg_segment(0xE6, b"GoPro\x00" + bytes(40))
+            + jpeg_segment(0xE7, b"\x1aQualcomm Camera Attributes" + bytes(60))
+            + jpeg_segment(0xEA, b"UNICODE\x00" + comment.encode("utf-16-be"))
+            + jpeg_segment(0xEB, b"JP" + struct.pack(">HI", 1, 1) + struct.pack(">I", 32) + b"jumb" + bytes(24)))
+
+
+SAMPLES += [
+    # Fix 1: GPS and XMLPacket fields of an unexpected type crashed the whole metadata check
+    Sample("exif_odd_gps.jpg",
+           jpeg_with_exif(exif_bytes([(0x013B, 2, b64(b"sample{whole_number_gps}")), (0x02BC, 3, [1, 2, 3])],
+                                     gps=GPS_WHOLE_NUMBERS)),
+           "JPEG image", ["sample{whole_number_gps}"],
+           "GPS degrees stored as whole numbers, an XMLPacket field holding numbers, and a base64 flag in Artist",
+           "base64"),
+    # Fix 2: two thumbnails, each saved under its own name
+    Sample("photoshop_thumbs.jpg", photoshop_photo(jpeg_parts(width=160, height=120), jpeg_parts(width=160, height=107)),
+           "JPEG image", [], "a photo saved by Photoshop, with an EXIF thumbnail and Photoshop's own",
+           inside={"photoshop_thumbs.thumbnail.jpg": [], "photoshop_thumbs.thumbnail2.jpg": []}),
+    # Fixes 4 and 10: values kept as attributes of list items, in a packet padded with zero bytes
+    Sample("xmp_history.jpg", jpeg_with_exif(xmp=photoshop_xmp(b64(b"sample{layer_text}"))),
+           "JPEG image", ["sample{layer_text}"],
+           "a base64 flag in the words of a Photoshop text layer (XMP photoshop:LayerText)", "base64"),
+    # Fix 5: bytes between segments, and fill bytes
+    Sample("jpeg_junk.jpg", jpeg_with_junk(base64.b64encode(b"sample{skipped_by_viewers}")), "JPEG image",
+           ["sample{skipped_by_viewers}"], "a base64 flag in bytes between two JPEG segments, which viewers skip",
+           "base64", inside={"jpeg_junk_between_0x3a.txt": ["sample{skipped_by_viewers}"]}),   # the bytes sit at 0x3a
+    Sample("jpeg_fill.jpg", camera_photo(jpeg_parts(width=160, height=120), fill=2), "JPEG image",
+           [], "fill bytes (FF FF) before the EXIF segment: allowed, and its thumbnail is still a thumbnail",
+           inside={"jpeg_fill.thumbnail.jpg": []}),
+    # Fix 6: APP segments real devices write are known, and APP10's Unicode comment is read
+    Sample("jpeg_device_apps.jpg", jpeg_parts(device_segments(b64(b"sample{unicode_comment}"))), "JPEG image",
+           ["sample{unicode_comment}"], "APP segments from GoPro, Qualcomm and C2PA, and a base64 flag in a "
+           "Unicode comment (APP10)", "base64"),
+]
+
+
 def build(folder=SAMPLES_DIR):
     """Write every sample into the folder and return the folder."""
     folder = Path(folder)

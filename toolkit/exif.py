@@ -27,6 +27,7 @@ XMP is XML: an rdf:Description element whose attributes and child elements are t
 as dc:creator, dc:description or xmp:CreatorTool. A field holding several values keeps them in
 an rdf:Seq, rdf:Bag or rdf:Alt list of rdf:li items.
 """
+import math
 import re
 import struct
 import xml.etree.ElementTree as ElementTree
@@ -120,18 +121,19 @@ def read_exif(tiff):
             continue   # no directory, or one already read (a loop)
         visited.add(at)
         if at + 2 > len(tiff):
-            problems.append(f"the {directory} directory is outside the EXIF data")
+            problems.append(("directory outside", directory, f"the {directory} directory is outside the EXIF data"))
             continue
         count = struct.unpack(order + "H", tiff[at:at + 2])[0]
         if count > MAX_ENTRIES or at + 2 + 12 * count > len(tiff):
-            problems.append(f"the {directory} directory is damaged")
+            problems.append(("directory damaged", directory, f"the {directory} directory is damaged"))
             continue
         for number in range(count):
             entry = at + 2 + 12 * number
             tag, kind, many = struct.unpack(order + "HHI", tiff[entry:entry + 8])
             size = TYPE_SIZES.get(kind)
             if size is None:
-                problems.append(f"{field_name(directory, tag)} has a type ({kind}) that doesn't exist")
+                name = field_name(directory, tag)
+                problems.append(("no such type", name, f"{name} has a type ({kind}) that doesn't exist"))
                 continue
             length = size * many
             if length <= 4:
@@ -139,7 +141,8 @@ def read_exif(tiff):
             else:
                 where = struct.unpack(order + "I", tiff[entry + 8:entry + 12])[0]
                 if where + length > len(tiff):
-                    problems.append(f"{field_name(directory, tag)} points outside the EXIF data")
+                    name = field_name(directory, tag)
+                    problems.append(("points outside", name, f"{name} points outside the EXIF data"))
                     continue
                 raw = tiff[where:where + length]
             value = _decode(raw, kind, many, order)
@@ -149,7 +152,28 @@ def read_exif(tiff):
             fields.append(Field(directory, tag, kind, value))
         if directory == "IFD0" and at + 6 + 12 * count <= len(tiff):
             to_read.append(("IFD1", struct.unpack(order + "I", tiff[at + 2 + 12 * count:at + 6 + 12 * count])[0]))
-    return fields, order, "; ".join(problems) or None
+    return fields, order, _problem_text(problems)
+
+
+# How many problems of one kind are said together: "300 entries with a type that doesn't exist (...)"
+_MANY = {"directory outside": "directories outside the EXIF data", "directory damaged": "damaged directories",
+         "no such type": "entries with a type that doesn't exist", "points outside": "entries that point outside the EXIF data"}
+
+
+def _problem_text(problems):
+    """The problems as one sentence, or None. Up to three of a kind are each said in full; more are
+    counted, naming the first three, so a badly damaged EXIF can't fill the report with one line."""
+    by_kind = {}
+    for kind, name, sentence in problems:
+        by_kind.setdefault(kind, []).append((name, sentence))
+    parts = []
+    for kind, items in by_kind.items():
+        if len(items) <= 3:
+            parts += [sentence for _, sentence in items]
+        else:
+            first = ", ".join(name for name, _ in items[:3])
+            parts.append(f"{len(items):,} {_MANY[kind]} ({first} and {len(items) - 3:,} more)")
+    return "; ".join(parts) or None
 
 
 def field_name(directory, tag):
@@ -234,45 +258,96 @@ def field_text(field, order):
     return shown + (f" ... ({len(value)} values)" if len(value) > 16 else ""), None
 
 
-def _degrees(value):
-    """Degrees, minutes, seconds (fractions) as one number of degrees, or None."""
-    if not value or any(bottom == 0 for _, bottom in value):
+def _plain_numbers(value):
+    """A field's numbers worked out: fractions (top, bottom) divided, whole numbers kept as they
+    are. None for text, raw bytes, a fraction over zero, or a number that isn't finite.
+
+    GPS fields are meant to be fractions, but a camera or a hand-made file can store them as whole
+    numbers (SHORT, LONG) or even as text, so every kind is checked before any sum is done."""
+    if not isinstance(value, tuple) or not value:
         return None
-    return sum(top / bottom / 60 ** index for index, (top, bottom) in enumerate(value[:3]))
+    numbers = []
+    for part in value:
+        if isinstance(part, tuple) and len(part) == 2:
+            top, bottom = part
+            if bottom == 0:
+                return None
+            part = top / bottom
+        if not isinstance(part, (int, float)) or not math.isfinite(part):
+            return None
+        numbers.append(part)
+    return numbers
+
+
+def _degrees(value):
+    """Degrees, minutes, seconds as one number of degrees, or None."""
+    numbers = _plain_numbers(value)
+    if not numbers:
+        return None
+    return sum(number / 60 ** index for index, number in enumerate(numbers[:3]))
+
+
+def _first_byte(value):
+    """The first byte of a text or raw field (a GPS reference such as N, S, E or W), else None."""
+    return value[:1] if isinstance(value, bytes) else None
+
+
+def _clock_part(part):
+    return _fraction(*part) if isinstance(part, tuple) else _number(part)
 
 
 def gps_position(fields):
     """The GPS position as (latitude, longitude, altitude or None, time or None), with south and west
-    negative, or None when the picture has no position."""
+    negative, or None when the picture has no position, or its fields hold something other than
+    numbers (then each field is still listed on its own)."""
     gps = {field.tag: field.value for field in fields if field.directory == "GPS"}
     latitude, longitude = _degrees(gps.get(0x02)), _degrees(gps.get(0x04))
     if latitude is None or longitude is None:
         return None
-    if gps.get(0x01, b"")[:1] in (b"S", b"s"):
+    if _first_byte(gps.get(0x01)) in (b"S", b"s"):
         latitude = -latitude
-    if gps.get(0x03, b"")[:1] in (b"W", b"w"):
+    if _first_byte(gps.get(0x03)) in (b"W", b"w"):
         longitude = -longitude
     altitude = None
-    if gps.get(0x06) and gps[0x06][0][1]:
-        altitude = gps[0x06][0][0] / gps[0x06][0][1]
-        if gps.get(0x05, b"\x00")[:1] == b"\x01":
+    heights = _plain_numbers(gps.get(0x06))
+    if heights:
+        altitude = heights[0]
+        below = gps.get(0x05)   # 1 means below sea level: a BYTE as the standard says, or a number
+        if _first_byte(below) == b"\x01" or (isinstance(below, tuple) and below[:1] == (1,)):
             altitude = -altitude
     time = None
-    if gps.get(0x07) and len(gps[0x07]) == 3:
-        clock = ":".join(_fraction(*part).rjust(2, "0") for part in gps[0x07])
-        time = (_text(gps[0x1D]) + " " if gps.get(0x1D) else "") + clock + " UTC"
+    clock = gps.get(0x07)
+    if isinstance(clock, tuple) and len(clock) == 3 and _plain_numbers(clock) is not None:
+        date = gps.get(0x1D)
+        time = (_text(date) + " " if isinstance(date, bytes) and date else "") + \
+            ":".join(_clock_part(part).rjust(2, "0") for part in clock) + " UTC"
     return latitude, longitude, altitude, time
 
 
 _XMLNS = re.compile(rb"""xmlns:([A-Za-z0-9_.-]+)\s*=\s*["']([^"']+)["']""")
 RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+XML = "http://www.w3.org/XML/1998/namespace"   # the xml: prefix, as in xml:lang
+DESCRIPTION = f"{{{RDF}}}Description"
+LISTS = {f"{{{RDF}}}Seq", f"{{{RDF}}}Bag", f"{{{RDF}}}Alt"}
+MAX_DEPTH = 32   # XMP structures nest a few levels; deeper than this is read as plain text
 
 
 def read_xmp(packet):
-    """Every field in an XMP packet as [(name, text)], names like dc:creator; several values
-    (rdf:Seq, rdf:Bag, rdf:Alt) are joined with "; ". None when the packet isn't usable XML."""
+    """Every value in an XMP packet as [(name, text)], names like dc:creator. None when the packet
+    isn't usable XML.
+
+    A field's value can be written as text (<dc:creator>Kt5</dc:creator>) or as an attribute
+    (dc:creator="Kt5"). A list (rdf:Seq, rdf:Bag, rdf:Alt) of plain text is one value, its items
+    joined with "; ". A list of records, such as Photoshop's edit history, keeps each record's values
+    in attributes or parts of its own; each of those is a value, named by field, item number and
+    part: "xmpMM:History 2 stEvt:softwareAgent". A structure (xmpMM:DerivedFrom, exif:Flash) is
+    named the same way, without a number."""
+    if not isinstance(packet, bytes):
+        return None
     if b"<!DOCTYPE" in packet or b"<!ENTITY" in packet:
         return None   # XMP never needs these, and entities can blow up when they are expanded
+    if not packet.startswith((b"\xff\xfe", b"\xfe\xff")):   # (UTF-16 ends in a zero byte that belongs to it)
+        packet = packet.rstrip(b"\x00 \t\r\n")   # zero bytes or spaces some writers pad the packet with
     prefixes = {uri.decode("utf-8", "replace"): prefix.decode("ascii") for prefix, uri in _XMLNS.findall(packet)}
     try:
         root = ElementTree.fromstring(packet)
@@ -285,13 +360,53 @@ def read_xmp(packet):
             return f"{prefixes.get(uri, uri)}:{local}"
         return tag
 
+    def own_attributes(element):
+        # rdf:about, rdf:parseType and xml:lang say how the XML is written, not what's in the picture
+        return [(name(key), value) for key, value in element.attrib.items()
+                if not key.startswith((f"{{{RDF}}}", f"{{{XML}}}"))]
+
+    def own_text(element):
+        # a value can also be a link, written rdf:resource="http://..."
+        return (element.text or "").strip() or element.get(f"{{{RDF}}}resource", "").strip()
+
+    def plain_item(item):
+        return not len(item) and not own_attributes(item)
+
+    def values(element, label, depth):
+        """(name, text) for every value inside one field, its own name being `label`."""
+        found = [(f"{label} {attribute}", value) for attribute, value in own_attributes(element)]
+        text = own_text(element)
+        if depth >= MAX_DEPTH:
+            texts = [piece.strip() for piece in element.itertext() if piece.strip()]
+            return found + ([(label, "; ".join(texts))] if texts else [])
+        plain, parts = [], []
+        for child in element:
+            if child.tag in LISTS:
+                for number, item in enumerate(child, 1):
+                    if plain_item(item):
+                        if own_text(item):
+                            plain.append(own_text(item))
+                    else:   # a record: its values are named by its number in the list
+                        parts += values(item, f"{label} {number}", depth + 1)
+            elif child.tag == DESCRIPTION:   # a structure written the long way: its values are this field's
+                parts += values(child, label, depth + 1)
+            else:   # a part of a structure
+                parts += values(child, f"{label} {name(child.tag)}", depth + 1)
+        joined = [text] if text else []
+        joined += plain
+        return found + ([(label, "; ".join(joined))] if joined else []) + parts
+
+    # the outermost rdf:Description elements, in file order; one inside a field is part of that field
+    descriptions, stack = [], [root]
+    while stack:
+        element = stack.pop()
+        if element.tag == DESCRIPTION:
+            descriptions.append(element)
+        else:
+            stack.extend(reversed(list(element)))
     fields = []
-    for description in root.iter(f"{{{RDF}}}Description"):
-        for attribute, value in description.attrib.items():
-            if not attribute.startswith(f"{{{RDF}}}"):   # rdf:about only says what the fields are about
-                fields.append((name(attribute), value))
+    for description in descriptions:
+        fields += own_attributes(description)
         for child in description:
-            texts = [text.strip() for text in child.itertext() if text.strip()]
-            if texts:
-                fields.append((name(child.tag), "; ".join(texts)))
+            fields += values(child, name(child.tag), 1)
     return fields

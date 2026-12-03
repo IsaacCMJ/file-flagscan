@@ -53,7 +53,11 @@ class Walk(unittest.TestCase):
                          "640 x 480 pixels, progressive, segments: APP0 JFIF, DQT, SOF2, SOS, DHT, SOS, EOI")
 
     def test_damaged_cut_short_and_no_end(self):
-        self.assertEqual(read_segments(jpeg_parts(extra=b"\x12\x34"))[1], ("damaged", 20))
+        # stray bytes are stepped over when the segments carry on after them (the v0.5 review's fix 5);
+        # damaged means nothing after them can be followed up to the picture data
+        self.assertIsNone(read_segments(jpeg_parts(extra=b"\x12\x34"))[1])
+        self.assertEqual(read_segments(b"\xff\xd8" + jpeg_segment(0xE0, b"JFIF\x00") + b"\x12\x34 and nothing more")[1],
+                         ("damaged", 11))
         self.assertEqual(read_segments(b"\xff\xd8\xff\xfe\x00\x50short")[1], ("cut short", 2))
         self.assertEqual(read_segments(jpeg_parts(end=False))[1][0], "no end")
 
@@ -79,7 +83,8 @@ class Report(unittest.TestCase):
 
     def test_an_unknown_app_segment_is_noted_and_scanned(self):
         report = blocks(run("sample", sample("jpeg_unknown_app.jpg"))[1])
-        self.assertIn("[*] APP9 segment 'SECRET' (43 bytes): not one the tool knows, so its contents are scanned below",
+        self.assertIn("[*] APP9 segment 'SECRET' at 0x14 (43 bytes): not one the tool knows, so its contents are "
+                      "scanned below",
                       report["jpeg_unknown_app.jpg"])
         self.assertIn("jpeg_unknown_app_app9_0x14.txt", report)
 
