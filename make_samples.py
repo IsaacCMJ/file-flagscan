@@ -799,6 +799,114 @@ SAMPLES += [
 ]
 
 
+# Step 24: metadata (EXIF and XMP)
+
+def exif_bytes(ifd0, exif=(), gps=(), thumbnail=(), order="<"):
+    """A small but real EXIF block, a TIFF header and its directories, built by hand so the samples
+    need no Pillow. Each directory is a list of (tag, type, value): type 2 text (a str), 3 SHORT and
+    4 LONG (lists of numbers), 5 RATIONAL (a list of (top, bottom) fractions), 1 BYTE and
+    7 UNDEFINED (bytes). The Exif and GPS directories are linked from IFD0, and `thumbnail`
+    becomes IFD1, the directory after IFD0."""
+
+    def packed(kind, value):
+        if kind == 2:
+            return value.encode("utf-8") + b"\x00"
+        if kind in (1, 7):
+            return value
+        if kind == 5:
+            return b"".join(struct.pack(order + "II", top, bottom) for top, bottom in value)
+        return b"".join(struct.pack(order + ("H" if kind == 3 else "I"), number) for number in value)
+
+    def directory(entries, at, next_at=0):
+        """A directory's bytes when it starts at `at`: count, entries, the next directory, its data."""
+        table = 2 + 12 * len(entries) + 4
+        rows, data = b"", b""
+        for tag, kind, value in sorted(entries, key=lambda entry: entry[0]):
+            raw = packed(kind, value)
+            count = len(raw) // {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1}[kind]
+            if len(raw) <= 4:
+                field = raw.ljust(4, b"\x00")
+            else:
+                field = struct.pack(order + "I", at + table + len(data))
+                data += raw
+            rows += struct.pack(order + "HHI", tag, kind, count) + field
+        return struct.pack(order + "H", len(entries)) + rows + struct.pack(order + "I", next_at) + data
+
+    def first(exif_at, gps_at, ifd1_at):
+        links = ([(0x8769, 4, [exif_at])] if exif else []) + ([(0x8825, 4, [gps_at])] if gps else [])
+        return directory(list(ifd0) + links, 8, ifd1_at if thumbnail else 0)
+
+    exif_at = 8 + len(first(0, 0, 0))          # the links' values don't change IFD0's size
+    exif_dir = directory(list(exif), exif_at) if exif else b""
+    gps_at = exif_at + len(exif_dir)
+    gps_dir = directory(list(gps), gps_at) if gps else b""
+    ifd1_at = gps_at + len(gps_dir)
+    ifd1_dir = directory(list(thumbnail), ifd1_at) if thumbnail else b""
+    header = (b"II*\x00" if order == "<" else b"MM\x00*") + struct.pack(order + "I", 8)
+    return header + first(exif_at, gps_at, ifd1_at) + exif_dir + gps_dir + ifd1_dir
+
+
+def jpeg_with_exif(tiff=None, xmp=None):
+    """A JPEG with an APP1 Exif segment and/or an APP1 XMP segment, right after the start marker."""
+    segments = b""
+    if tiff is not None:
+        segments += jpeg_segment(0xE1, b"Exif\x00\x00" + tiff)
+    if xmp is not None:
+        segments += jpeg_segment(0xE1, b"http://ns.adobe.com/xap/1.0/\x00" + xmp)
+    whole = jpeg_parts()
+    return whole[:2] + segments + whole[2:]
+
+
+def xmp_packet(creator, description, tool="GIMP 2.10"):
+    """An XMP packet the way an editor writes one: the tool as an attribute, the creator in a list
+    (rdf:Seq) and the description as a language alternative (rdf:Alt)."""
+    return ('<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"'
+            f' xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreatorTool="{tool}">'
+            f'<dc:creator><rdf:Seq><rdf:li>{creator}</rdf:li></rdf:Seq></dc:creator>'
+            f'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">{description}</rdf:li></rdf:Alt></dc:description>'
+            '</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>').encode("utf-8")
+
+
+def b64(text):
+    return base64.b64encode(text).decode()
+
+
+GPS_HONG_KONG = [(0x01, 2, "N"), (0x02, 5, [(22, 1), (16, 1), (456, 10)]),
+                 (0x03, 2, "E"), (0x04, 5, [(114, 1), (9, 1), (4608, 100)]),
+                 (0x05, 1, b"\x00"), (0x06, 5, [(15, 1)]),
+                 (0x07, 5, [(2, 1), (12, 1), (33, 1)]), (0x1D, 2, "2024:05:01")]
+
+SAMPLES += [
+    Sample("exif_fields.jpg",
+           jpeg_with_exif(exif_bytes(
+               [(0x010F, 2, "Canon"), (0x0110, 2, "EOS 5D"), (0x0131, 2, "GIMP 2.10"), (0x013B, 2, "Kt5"),
+                (0x010E, 2, b64(b"sample{in_the_description}")), (0x0132, 2, "2024:05:01 10:12:33")],
+               exif=[(0x829A, 5, [(1, 120)]), (0x829D, 5, [(18, 10)]), (0x8827, 3, [100]),
+                     (0x9000, 7, b"0232"), (0x9003, 2, "2024:05:01 10:12:33")])),
+           "JPEG image", ["sample{in_the_description}"],
+           "a base64 flag in EXIF ImageDescription, and a 3-letter hint in Artist", "base64"),
+    # (not sample{exif_...}: base64 of any flag starting sample{e happens to give a second, fake flag
+    # through Step 12's 1-byte XOR proof, which would make this sample about XOR instead of EXIF)
+    Sample("exif_gps.jpg", jpeg_with_exif(exif_bytes([(0x010F, 2, "Apple"), (0x0110, 2, "iPhone 15")], gps=GPS_HONG_KONG)),
+           "JPEG image", [], "a phone photo with a GPS position: 22.279333 N, 114.162800 E"),
+    Sample("exif_xp.jpg",
+           jpeg_with_exif(exif_bytes([(0x9C9C, 1, (b64(b"sample{windows_xp_comment}") + "\x00").encode("utf-16-le"))])),
+           "JPEG image", ["sample{windows_xp_comment}"], "a base64 flag in Windows' XPComment field (UTF-16)", "base64"),
+    Sample("exif_big_endian.jpg", jpeg_with_exif(exif_bytes([(0x013B, 2, b64(b"sample{big_endian_exif}"))], order=">")),
+           "JPEG image", ["sample{big_endian_exif}"], "a base64 flag in a big-endian (MM) EXIF block", "base64"),
+    Sample("exif_in.png", png_bytes(extra=_png_chunk(b"eXIf", exif_bytes([(0x8298, 2, b64(b"sample{png_exif_copyright}"))]))),
+           "PNG image", ["sample{png_exif_copyright}"], "a base64 flag in the Copyright field of a PNG's eXIf chunk",
+           "base64"),
+    Sample("xmp_fields.jpg", jpeg_with_exif(xmp=xmp_packet("Kt5", b64(b"sample{xmp_description}"))),
+           "JPEG image", ["sample{xmp_description}"], "a base64 flag in an XMP description (dc:description)", "base64"),
+    Sample("xmp_in.png",
+           png_bytes(extra=international_text_chunk(b"XML:com.adobe.xmp", xmp_packet("Kt5", b64(b"sample{png_xmp}")))),
+           "PNG image", ["sample{png_xmp}"], "a base64 flag in a PNG's XMP (an iTXt chunk)", "base64"),
+]
+
+
 def build(folder=SAMPLES_DIR):
     """Write every sample into the folder and return the folder."""
     folder = Path(folder)

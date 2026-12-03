@@ -9,8 +9,8 @@
 [sequence.default]
 # A check that only suits some file types (--list shows which) is skipped for the others.
 # pixel_directions makes the wider pixel scan's readings in 7 more directions: 7 times the work, so full only.
-quick = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "png_size", "pixel_bits", "pixel_bits_wide", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives"]
-full = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "png_size", "pixel_bits", "pixel_bits_wide", "pixel_directions", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives"]
+quick = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives"]
+full = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "pixel_directions", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives"]
 
 # What stops a scan from running forever.
 [limits]
