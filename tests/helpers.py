@@ -1,11 +1,12 @@
 """Shared by the tests: builds the samples once and runs the tool the way the command line does."""
 import contextlib
+import hashlib
 import io
 import tempfile
 from pathlib import Path
 
 import make_samples
-from toolkit import cli
+from toolkit import cli, tools
 
 _folder = tempfile.TemporaryDirectory(prefix="flagscan-samples-")
 SAMPLES = make_samples.build(_folder.name)  # a fresh copy for every test run, removed afterwards
@@ -16,12 +17,37 @@ try:
 except ImportError:
     HAS_PILLOW = False
 
-INSTALLED = {"Pillow": HAS_PILLOW}
+INSTALLED = {"Pillow": HAS_PILLOW, "steghide": tools.locate_all().get("steghide") is not None}
+
+
+def _remembering(run):
+    """tools.run, except that a steghide run made before with the same arguments and the same file
+    contents gives its answer again without starting steghide. The suite scans the same samples
+    many times (295 steghide runs, only 43 of them different), and from Windows each start costs
+    about half a second. Every different run still reaches the real steghide once."""
+    answers = {}
+
+    def remembered(name, args, files=None, seconds=tools.DEFAULT_SECONDS):
+        if name != "steghide":
+            return run(name, args, files, seconds)
+        key = (tools.locate_all().get(name), tuple(args),   # where it is: a test may make it look missing
+               tuple(sorted((file_name, hashlib.sha1(data).digest()) for file_name, data in (files or {}).items())))
+        if key in answers:
+            return answers[key]
+        result = run(name, args, files, seconds)
+        if result.ran and not result.timed_out and result.code is not None:   # never remember a hiccup
+            answers[key] = result
+        return result
+
+    return remembered
+
+
+tools.run = _remembering(tools.run)   # for every test; a test that stands in a fake replaces it for a while
 
 
 def usable(samples):
-    """The samples whose answer this machine can produce: a sample that needs Pillow is left
-    out when Pillow isn't installed, so the suite still passes there (its own tests are skipped)."""
+    """The samples whose answer this machine can produce: a sample that needs Pillow (or steghide)
+    is left out when it isn't installed, so the suite still passes there (its own tests are skipped)."""
     return [s for s in samples if not s.needs or INSTALLED.get(s.needs, False)]
 
 

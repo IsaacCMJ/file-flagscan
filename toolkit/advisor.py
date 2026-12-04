@@ -70,6 +70,7 @@ ALREADY_DONE_BY = {
     "png_chunks": re.compile(r":\s*pngcheck\b"),
     "archives": re.compile(r":\s*(unzip -l|tar -tf|tar -xf|gzip -dk|bzip2 -dk|xz -dk)\b"),
     "png_size": re.compile(r"size was probably edited"),
+    "steghide": re.compile(r":\s*steghide extract\b"),
 }
 
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Builds the sample challenge files, each with a known answer.
 
-    python make_samples.py          writes them into samples/
+    python make_samples.py              writes them into samples/
+    python make_samples.py --steghide   makes the steghide samples in stored_samples/ again
 
 Every sample is listed once, in SAMPLES, together with what the tool must say about it.
 The tests read the same list, so a sample and its expected result can't drift apart.
@@ -12,10 +13,12 @@ import bz2
 import gzip
 import io
 import lzma
+import math
 import random
 import struct
 import sys
 import tarfile
+import wave
 import zipfile
 import zlib
 from dataclasses import dataclass, field
@@ -49,7 +52,7 @@ class Sample:
     how: str = ""             # if set, the "via ..." the report must show for the flag
     readable: list = field(default_factory=list)   # the readable messages it must show, best first
     inside: dict = field(default_factory=dict)     # {name of something found inside it: the flags that must show there}
-    needs: str = ""           # a library the tool needs to get the right answer, e.g. "Pillow"
+    needs: str = ""           # a library or program the tool needs to get the right answer: "Pillow", "steghide"
     profile: str = "quick"    # "full": its flags are only found with --profile full, and a quick scan finds none
 
 
@@ -1022,6 +1025,79 @@ SAMPLES += [
 ]
 
 
+# Step 26: steghide. These samples can't be made by Python alone: how steghide hides a file (in
+# places picked by the passphrase, compressed and encrypted) lives only in steghide itself. So they
+# were made once with steghide and are kept in git, in stored_samples/. To make them again (needs
+# Pillow, and steghide here or in WSL): python make_samples.py --steghide
+STORED_DIR = Path(__file__).resolve().parent / "stored_samples"
+STEGHIDE_SAMPLES = [   # (file name, passphrase, the hidden file's name, what it holds)
+    ("steghide_empty.jpg", "", "note.txt", b"The flag is sample{no_passphrase_at_all}\n"),
+    ("steghide_passphrase.jpg", "old pier", "flag.txt", b"sample{typed_on_the_command_line}\n"),
+    ("steghide_bitmap.bmp", "", "note.txt", b"The flag is sample{steghide_in_a_bmp}\n"),
+    ("steghide_sound.wav", "", "note.txt", b"The flag is sample{steghide_in_a_wav}\n"),
+]
+
+
+def steghide_covers():
+    """What the steghide samples hide in: a photo-like JPEG (made with Pillow: the hand-made JPEG
+    skeletons above hold no real picture data for steghide to use), a 24-bit BMP and a 16-bit WAV,
+    as {extension: bytes}."""
+    from PIL import Image
+    grain = random.Random(26)   # its own seed, so the noise in every other sample stays the same
+    width, height = 160, 120
+    photo = Image.new("RGB", (width, height))
+    photo.putdata([(x * 255 // width, y * 255 // height, grain.randrange(96, 160))
+                   for y in range(height) for x in range(width)])
+    picture = io.BytesIO()
+    photo.save(picture, "JPEG", quality=90)
+    bitmap = bmp_from_pixels(64, 48, bytes(grain.randrange(256) for _ in range(64 * 48 * 3)))
+    sound = io.BytesIO()
+    with wave.open(sound, "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)   # 16-bit samples
+        writer.setframerate(8000)
+        writer.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(i / 8)) + grain.randrange(-200, 200))
+                                    for i in range(4000)))   # half a second of a hissing tone
+    return {"jpg": picture.getvalue(), "bmp": bitmap, "wav": sound.getvalue()}
+
+
+def remake_steghide_samples():
+    """Hide each note with steghide and write the results into stored_samples/."""
+    from toolkit import tools
+    covers = steghide_covers()
+    STORED_DIR.mkdir(exist_ok=True)
+    for name, passphrase, hidden_name, hidden in STEGHIDE_SAMPLES:
+        extension = name.rsplit(".", 1)[1]
+        cover, stego = f"cover.{extension}", f"stego.{extension}"
+        result = tools.run("steghide", ["embed", "-cf", cover, "-ef", hidden_name, "-sf", stego, "-p", passphrase,
+                                        "-f", "-q"], {cover: covers[extension], hidden_name: hidden})
+        if not result.ran:
+            sys.exit("steghide isn't installed, here or in WSL. To install it in Ubuntu: sudo apt install steghide")
+        if result.code != 0 or stego not in result.files:
+            sys.exit(f"steghide couldn't hide {hidden_name} in {name}: {result.output.strip()}")
+        (STORED_DIR / name).write_bytes(result.files[stego])
+        print(f"{name}: {hidden_name} hidden with {repr(passphrase) if passphrase else 'an empty passphrase'}")
+
+
+def stored(name):
+    """The bytes of a sample kept in stored_samples/."""
+    return (STORED_DIR / name).read_bytes()
+
+
+SAMPLES += [
+    Sample("steghide_empty.jpg", stored("steghide_empty.jpg"), "JPEG image", [],
+           "a note hidden with steghide and an empty passphrase: scanned, and saved beside the picture",
+           inside={"steghide_empty.steghide.note.txt": ["sample{no_passphrase_at_all}"]}, needs="steghide"),
+    Sample("steghide_passphrase.jpg", stored("steghide_passphrase.jpg"), "JPEG image", [],
+           'hidden with the passphrase "old pier": nothing comes out until it is typed with --passphrase',
+           needs="steghide"),
+    Sample("steghide_bitmap.bmp", stored("steghide_bitmap.bmp"), "BMP image", [], "a note hidden with steghide in a BMP",
+           inside={"steghide_bitmap.steghide.note.txt": ["sample{steghide_in_a_bmp}"]}, needs="steghide"),
+    Sample("steghide_sound.wav", stored("steghide_sound.wav"), "WAV audio", [], "a note hidden with steghide in a WAV",
+           inside={"steghide_sound.steghide.note.txt": ["sample{steghide_in_a_wav}"]}, needs="steghide"),
+]
+
+
 def build(folder=SAMPLES_DIR):
     """Write every sample into the folder and return the folder."""
     folder = Path(folder)
@@ -1032,5 +1108,8 @@ def build(folder=SAMPLES_DIR):
 
 
 if __name__ == "__main__":
-    target = build(sys.argv[1] if len(sys.argv) > 1 else SAMPLES_DIR)
-    print(f"{len(SAMPLES)} samples written to {target}")
+    if sys.argv[1:] == ["--steghide"]:
+        remake_steghide_samples()
+    else:
+        target = build(sys.argv[1] if len(sys.argv) > 1 else SAMPLES_DIR)
+        print(f"{len(SAMPLES)} samples written to {target}")
