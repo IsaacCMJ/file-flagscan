@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Phase 5 (JPEG and metadata) is complete, reviewed, and the v0.5 review's fixes 1 to 11 are built; v0.5 comes once they're merged, then Step 26 (steghide) · **Version:** v0.4 on main with the v0.4 review's fixes 1 to 4 (Step 23, Step 24 and the v0.5 fixes wait on their branches, to be merged in that order) · **Last updated:** 2026-12-03
+> **Status:** Step 26 (steghide) is being built; Step 26b (passphrases found in the scan) comes next · **Version:** v0.5 on main (2026-12-03: Steps 23 and 24 and both reviews' fixes merged) · **Last updated:** 2026-12-03
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -315,7 +315,8 @@ The command takes files only for now. How pasted text gets in is decided at the 
 | | Step | Goal | Your main decisions | Done when |
 |---|---|---|---|---|
 | ☑ | 25. Tool adapter | One place that finds and runs outside programs; a way to list what's installed | D1 again: native Windows builds, or WSL | The listing shows each tool as found or missing. A missing tool never crashes a scan |
-| ☐ | 26. steghide | Try an empty passphrase, then candidates found earlier in the same scan (needs Step 25) | Where candidates come from; a passphrase option | The steghide sample gives its flag. Without steghide: "skipped" |
+| ☐ | 26. steghide | Try an empty passphrase, then passphrases you type with `--passphrase` (needs Step 25) | Which files; a passphrase option; what to call the hidden file | The steghide sample gives its flag. Without steghide: "skipped" |
+| ☐ | 26b. Passphrases found in the scan | steghide also tries passphrases that earlier checks found in the same scan (needs Step 26). This changes what the engine hands a check, one of the shapes in section 3, so it is a step of its own | Where candidates come from; how checks hand them on | A steghide sample whose passphrase is written somewhere else in the same scan gives its flag |
 | ☐ | 27. PNG tools | Wrap the ones you want: zsteg, pngcheck, exiftool, binwalk (needs Step 25) | Which tools; when both a built check and a wrapped tool exist, which runs | Each wrapped tool's results show up as findings |
 | ☐ | 28. Disk images | Sleuth Kit: partitions, file list, export files (deleted too), scan each (needs Step 25) | Count and size limits; which filesystems to test | A disk image with a deleted file gives its flag |
 | ☐ | 29. Network captures | Wireshark's command-line tool, tshark: rebuild each conversation in a pcap or pcapng, pull out the files that were transferred, and scan each (needs Step 25) | Which kinds of traffic to rebuild first (web, FTP, plain TCP); count and size limits | A capture where a file was sent over the network gives the flag inside that file. A flag split across packets is found. Without tshark: "skipped" |
@@ -588,6 +589,7 @@ Isaac decides when one becomes a step.
 | 2026-12-02 | Isaac renamed the GitHub repository from `ctf-file-flagscan` to `file-flagscan`; D2, D4 and the Repository line now use the new name |
 | 2026-12-02 | At Isaac's request: section 1 gained a note on what makes flagscan different from CyberChef, and Step 30 (CyberChef) moved from Phase 6 into the Improvements list (section 8), which now also holds upgrades taken out of the step list. Step numbers don't change, so the step list goes 29, 31 |
 | 2026-12-02 | v0.5 review at Isaac's request ("check everything for v0.5"): twelve findings. Isaac: fix 1 to 11 now; 12 (long text cut at 100 characters) goes to Improvements. The fixes change finished steps: the metadata check (Step 24: wrongly typed GPS fields crash it, decoding has no overall limit, XMP values kept in nested attributes are missed, an XMP packet padded with zero bytes isn't read, a damaged EXIF floods one line, the step line says "no EXIF or XMP" when some couldn't be read), the JPEG walks (Steps 16 and 23: junk and fill bytes between segments, device-written APP segments counted as unknown, identical notes merged), the thumbnail (v0.4 fix 3: two thumbnails share one file name) and decoding long texts (v0.4 fix 1: rockyou.txt became 20 s slower). Each fix gets Isaac's decisions first, a sample and a test, on the branch `fix-v0.5-review`. The end-of-phase run on Isaac's challenge files found no pictures among them, so Phase 5 was tried on hand-made and Pillow-made pictures only |
+| 2026-12-03 | Step 26 split at Isaac's pick: Step 26 tries an empty passphrase, then passphrases typed with a new `--passphrase` option; trying passphrases found earlier in the same scan becomes Step 26b, right after it, because it changes what the engine hands a check (a section-3 shape). The typed passphrases travel in the run's context next to the flag prefix, a small change to that shape that is committed on its own (Isaac's choice). The version is v0.5: Isaac merged Steps 23 and 24 and both reviews' fixes, and marked it with a `v0.5` branch |
 
 ## 11. Where the old build did each thing
 
