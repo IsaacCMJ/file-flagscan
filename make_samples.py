@@ -735,6 +735,293 @@ SAMPLES += [
 ]
 
 
+# Step 23: JPEG structure
+
+def jpeg_segment(marker, body):
+    """One JPEG segment: FF, the marker byte, the length (2 bytes, counting themselves), the body."""
+    return bytes([0xFF, marker]) + struct.pack(">H", 2 + len(body)) + body
+
+
+def jpeg_parts(extra=b"", width=640, height=480, progressive=False, end=True):
+    """A JPEG skeleton with a real frame header (its size and kind), and room for extra segments
+    (comments, APP segments) right after the JFIF header."""
+    frame = jpeg_segment(0xC2 if progressive else 0xC0, struct.pack(">BHHB", 8, height, width, 1) + b"\x01\x11\x00")
+    return (b"\xff\xd8" + jpeg_segment(0xE0, b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00") + extra
+            + jpeg_segment(0xDB, b"\x00" + bytes([16]) * 64) + frame
+            + jpeg_segment(0xDA, b"\x01\x01\x00\x00\x3f\x00") + bytes(range(128, 200))
+            + (b"\xff\xd9" if end else b""))
+
+
+def jpeg_with_mpf(second, after=b"", shift=0, order="<"):
+    """A phone-style multi-picture JPEG: an APP2 "MPF" index listing the main picture and a second
+    one, stored straight after the main picture's end marker, the way a phone stores a depth map or
+    an HDR gain map. `shift` makes the index point that many bytes off (a lying index); `after` is
+    anything stuck on after the second picture; `order` is the index's byte order ("<" or ">")."""
+    rest = jpeg_parts()[2:]                          # everything after the start marker
+    index_size = 8 + 42 + 32                         # TIFF header, a table of 3 tags, 2 picture entries
+    main_size = 2 + (4 + 4 + index_size) + len(rest)   # start marker, the APP2 segment, the rest
+    header_at = 2 + 4 + 4                            # FF D8, FF E2 and its length, "MPF\0"
+    header = ((b"II*\x00" if order == "<" else b"MM\x00*") + struct.pack(order + "I", 8)
+              + struct.pack(order + "H", 3)
+              + struct.pack(order + "HHI", 0xB000, 7, 4) + b"0100"            # MPF version
+              + struct.pack(order + "HHII", 0xB001, 4, 1, 2)                  # number of pictures
+              + struct.pack(order + "HHII", 0xB002, 7, 32, 50)                # the picture entries, at 50
+              + struct.pack(order + "I", 0)
+              + struct.pack(order + "IIIHH", 0x20030000, main_size, 0, 0, 0)   # 1: the main picture
+              + struct.pack(order + "IIIHH", 0x00020002, len(second), main_size - header_at + shift, 0, 0))
+    main = b"\xff\xd8" + jpeg_segment(0xE2, b"MPF\x00" + header) + rest
+    assert len(main) == main_size
+    return main + second + after
+
+
+SAMPLES += [
+    Sample("jpeg_comment.jpg",
+           jpeg_parts(jpeg_segment(0xFE, b"made with GIMP")
+                      + jpeg_segment(0xFE, base64.b64encode(b"sample{base64_in_a_comment}"))),
+           "JPEG image", ["sample{base64_in_a_comment}"], "a base64 flag in the second of two JPEG comments", "base64"),
+    Sample("jpeg_after_end.jpg", jpeg_parts() + b"sample{after_the_jpeg_end}", "JPEG image",
+           ["sample{after_the_jpeg_end}"], "a flag written after the JPEG's end marker"),
+    Sample("jpeg_mpf.jpg", jpeg_with_mpf(jpeg_parts(width=320, height=240)), "JPEG image", [],
+           "a phone-style multi-picture JPEG: its MPF index lists a second picture after the end, which is normal",
+           inside={"jpeg_mpf_mpf2.jpg": []}),
+    Sample("jpeg_mpf_extra.jpg",
+           jpeg_with_mpf(jpeg_parts(width=320, height=240), after=b"sample{after_the_mpf_pictures}"),
+           "JPEG image", ["sample{after_the_mpf_pictures}"],
+           "a multi-picture JPEG with a flag stuck on after its last listed picture: still warned about"),
+    Sample("jpeg_mpf_lie.jpg",
+           jpeg_with_mpf(jpeg_parts(width=320, height=240), after=b"some bytes so the index stays inside", shift=1),
+           "JPEG image", [], "an MPF index that points one byte off: not trusted, so the warning stays"),
+    Sample("jpeg_unknown_app.jpg",
+           jpeg_parts(jpeg_segment(0xE9, b"SECRET\x00" + base64.b64encode(b"sample{in_an_unknown_app}"))),
+           "JPEG image", ["sample{in_an_unknown_app}"], "a base64 flag in an APP9 segment no known program writes",
+           inside={"jpeg_unknown_app_app9_0x14.txt": ["sample{in_an_unknown_app}"]}),   # APP9 sits at offset 0x14
+    Sample("jpeg_cut_short.jpg", jpeg_parts(end=False), "JPEG image", [], "a JPEG with no end marker"),
+]
+
+
+# Step 24: metadata (EXIF and XMP)
+
+def exif_bytes(ifd0, exif=(), gps=(), thumbnail=(), order="<"):
+    """A small but real EXIF block, a TIFF header and its directories, built by hand so the samples
+    need no Pillow. Each directory is a list of (tag, type, value): type 2 text (a str), 3 SHORT and
+    4 LONG (lists of numbers), 5 RATIONAL (a list of (top, bottom) fractions), 1 BYTE and
+    7 UNDEFINED (bytes). The Exif and GPS directories are linked from IFD0, and `thumbnail`
+    becomes IFD1, the directory after IFD0."""
+
+    def packed(kind, value):
+        if kind == 2:
+            return value.encode("utf-8") + b"\x00"
+        if kind in (1, 7):
+            return value
+        if kind == 5:
+            return b"".join(struct.pack(order + "II", top, bottom) for top, bottom in value)
+        return b"".join(struct.pack(order + ("H" if kind == 3 else "I"), number) for number in value)
+
+    def directory(entries, at, next_at=0):
+        """A directory's bytes when it starts at `at`: count, entries, the next directory, its data."""
+        table = 2 + 12 * len(entries) + 4
+        rows, data = b"", b""
+        for tag, kind, value in sorted(entries, key=lambda entry: entry[0]):
+            raw = packed(kind, value)
+            count = len(raw) // {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1}[kind]
+            if len(raw) <= 4:
+                field = raw.ljust(4, b"\x00")
+            else:
+                field = struct.pack(order + "I", at + table + len(data))
+                data += raw
+            rows += struct.pack(order + "HHI", tag, kind, count) + field
+        return struct.pack(order + "H", len(entries)) + rows + struct.pack(order + "I", next_at) + data
+
+    def first(exif_at, gps_at, ifd1_at):
+        links = ([(0x8769, 4, [exif_at])] if exif else []) + ([(0x8825, 4, [gps_at])] if gps else [])
+        return directory(list(ifd0) + links, 8, ifd1_at if thumbnail else 0)
+
+    exif_at = 8 + len(first(0, 0, 0))          # the links' values don't change IFD0's size
+    exif_dir = directory(list(exif), exif_at) if exif else b""
+    gps_at = exif_at + len(exif_dir)
+    gps_dir = directory(list(gps), gps_at) if gps else b""
+    ifd1_at = gps_at + len(gps_dir)
+    ifd1_dir = directory(list(thumbnail), ifd1_at) if thumbnail else b""
+    header = (b"II*\x00" if order == "<" else b"MM\x00*") + struct.pack(order + "I", 8)
+    return header + first(exif_at, gps_at, ifd1_at) + exif_dir + gps_dir + ifd1_dir
+
+
+def jpeg_with_exif(tiff=None, xmp=None):
+    """A JPEG with an APP1 Exif segment and/or an APP1 XMP segment, right after the start marker."""
+    segments = b""
+    if tiff is not None:
+        segments += jpeg_segment(0xE1, b"Exif\x00\x00" + tiff)
+    if xmp is not None:
+        segments += jpeg_segment(0xE1, b"http://ns.adobe.com/xap/1.0/\x00" + xmp)
+    whole = jpeg_parts()
+    return whole[:2] + segments + whole[2:]
+
+
+def xmp_packet(creator, description, tool="GIMP 2.10"):
+    """An XMP packet the way an editor writes one: the tool as an attribute, the creator in a list
+    (rdf:Seq) and the description as a language alternative (rdf:Alt)."""
+    return ('<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"'
+            f' xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreatorTool="{tool}">'
+            f'<dc:creator><rdf:Seq><rdf:li>{creator}</rdf:li></rdf:Seq></dc:creator>'
+            f'<dc:description><rdf:Alt><rdf:li xml:lang="x-default">{description}</rdf:li></rdf:Alt></dc:description>'
+            '</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>').encode("utf-8")
+
+
+def b64(text):
+    return base64.b64encode(text).decode()
+
+
+GPS_HONG_KONG = [(0x01, 2, "N"), (0x02, 5, [(22, 1), (16, 1), (456, 10)]),
+                 (0x03, 2, "E"), (0x04, 5, [(114, 1), (9, 1), (4608, 100)]),
+                 (0x05, 1, b"\x00"), (0x06, 5, [(15, 1)]),
+                 (0x07, 5, [(2, 1), (12, 1), (33, 1)]), (0x1D, 2, "2024:05:01")]
+
+SAMPLES += [
+    Sample("exif_fields.jpg",
+           jpeg_with_exif(exif_bytes(
+               [(0x010F, 2, "Canon"), (0x0110, 2, "EOS 5D"), (0x0131, 2, "GIMP 2.10"), (0x013B, 2, "Kt5"),
+                (0x010E, 2, b64(b"sample{in_the_description}")), (0x0132, 2, "2024:05:01 10:12:33")],
+               exif=[(0x829A, 5, [(1, 120)]), (0x829D, 5, [(18, 10)]), (0x8827, 3, [100]),
+                     (0x9000, 7, b"0232"), (0x9003, 2, "2024:05:01 10:12:33")])),
+           "JPEG image", ["sample{in_the_description}"],
+           "a base64 flag in EXIF ImageDescription, and a 3-letter hint in Artist", "base64"),
+    # (not sample{exif_...}: base64 of any flag starting sample{e happens to give a second, fake flag
+    # through Step 12's 1-byte XOR proof, which would make this sample about XOR instead of EXIF)
+    Sample("exif_gps.jpg", jpeg_with_exif(exif_bytes([(0x010F, 2, "Apple"), (0x0110, 2, "iPhone 15")], gps=GPS_HONG_KONG)),
+           "JPEG image", [], "a phone photo with a GPS position: 22.279333 N, 114.162800 E"),
+    Sample("exif_xp.jpg",
+           jpeg_with_exif(exif_bytes([(0x9C9C, 1, (b64(b"sample{windows_xp_comment}") + "\x00").encode("utf-16-le"))])),
+           "JPEG image", ["sample{windows_xp_comment}"], "a base64 flag in Windows' XPComment field (UTF-16)", "base64"),
+    Sample("exif_big_endian.jpg", jpeg_with_exif(exif_bytes([(0x013B, 2, b64(b"sample{big_endian_exif}"))], order=">")),
+           "JPEG image", ["sample{big_endian_exif}"], "a base64 flag in a big-endian (MM) EXIF block", "base64"),
+    Sample("exif_in.png", png_bytes(extra=_png_chunk(b"eXIf", exif_bytes([(0x8298, 2, b64(b"sample{png_exif_copyright}"))]))),
+           "PNG image", ["sample{png_exif_copyright}"], "a base64 flag in the Copyright field of a PNG's eXIf chunk",
+           "base64"),
+    Sample("xmp_fields.jpg", jpeg_with_exif(xmp=xmp_packet("Kt5", b64(b"sample{xmp_description}"))),
+           "JPEG image", ["sample{xmp_description}"], "a base64 flag in an XMP description (dc:description)", "base64"),
+    Sample("xmp_in.png",
+           png_bytes(extra=international_text_chunk(b"XML:com.adobe.xmp", xmp_packet("Kt5", b64(b"sample{png_xmp}")))),
+           "PNG image", ["sample{png_xmp}"], "a base64 flag in a PNG's XMP (an iTXt chunk)", "base64"),
+]
+
+
+# v0.5 review fixes (2026-12-02)
+
+# GPS degrees stored as whole numbers (SHORT and LONG) instead of fractions, as some cameras and
+# hand-made files do: 22 deg 16' 45" N, 114 deg 9' 46" E, 15 m up
+GPS_WHOLE_NUMBERS = [(0x01, 2, "N"), (0x02, 3, [22, 16, 45]), (0x03, 2, "E"), (0x04, 4, [114, 9, 46]),
+                     (0x06, 3, [15])]
+
+
+def exif_with_thumbnail(ifd0, thumbnail):
+    """An EXIF block whose IFD1 points at a JPEG thumbnail stored right after its directories, the
+    way cameras write it (JPEGInterchangeFormat is where it starts, ...Length its size)."""
+    def tiff(at):
+        return exif_bytes(ifd0, thumbnail=[(0x0201, 4, [at]), (0x0202, 4, [len(thumbnail)])])
+    return tiff(len(tiff(0))) + thumbnail   # the numbers don't change the directories' size
+
+
+def photoshop_thumbnail_segment(thumbnail):
+    """An APP13 segment the way Photoshop writes one: "Photoshop 3.0", then image resources, each
+    "8BIM", a 2-byte ID, a name (empty: two zero bytes) and a 4-byte size. Resource 0x040C is the
+    thumbnail: a 28-byte header (format, width, height, sizes, bits per pixel), then a small JPEG."""
+    resource = struct.pack(">IIIIIIHH", 1, 160, 120, 480, 480 * 120, len(thumbnail), 24, 1) + thumbnail
+    return jpeg_segment(0xED, b"Photoshop 3.0\x00" + b"8BIM" + struct.pack(">HH", 0x040C, 0)
+                        + struct.pack(">I", len(resource)) + resource + bytes(len(resource) % 2))
+
+
+def photoshop_photo(exif_thumbnail, photoshop_thumbnail):
+    """A JPEG saved by Photoshop: an EXIF thumbnail in APP1 and Photoshop's own in APP13."""
+    exif = exif_with_thumbnail([(0x0131, 2, "Adobe Photoshop 25.1 (Windows)")], exif_thumbnail)
+    whole = jpeg_parts()
+    return (whole[:20] + jpeg_segment(0xE1, b"Exif\x00\x00" + exif)
+            + photoshop_thumbnail_segment(photoshop_thumbnail) + whole[20:])   # after the JFIF header
+
+
+def photoshop_xmp(layer_text):
+    """XMP the way Photoshop writes it: its edit history and DerivedFrom as attributes of each record,
+    and the words typed on each text layer (photoshop:TextLayers). One history entry is written the
+    long way (rdf:parseType="Resource"), one text layer as a nested rdf:Description, and the packet
+    is padded with zero bytes, as some writers do."""
+    return ('<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            '<rdf:Description rdf:about="" xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/"'
+            ' xmlns:stEvt="http://ns.adobe.com/xap/1.0/sType/ResourceEvent#"'
+            ' xmlns:stRef="http://ns.adobe.com/xap/1.0/sType/ResourceRef#"'
+            ' xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/">'
+            '<xmpMM:History><rdf:Seq>'
+            '<rdf:li stEvt:action="created" stEvt:when="2024-05-01T10:12:33+08:00"'
+            ' stEvt:softwareAgent="Adobe Photoshop 25.1 (Windows)"/>'
+            '<rdf:li rdf:parseType="Resource"><stEvt:action>saved</stEvt:action>'
+            '<stEvt:instanceID>xmp.iid:5f1e3c2a-8b4d-4c6e-9f0a-1b2c3d4e5f60</stEvt:instanceID>'
+            '<stEvt:when>2024-05-01T10:20:00+08:00</stEvt:when></rdf:li>'
+            '</rdf:Seq></xmpMM:History>'
+            '<xmpMM:DerivedFrom stRef:instanceID="xmp.iid:0a1b2c3d" stRef:documentID="xmp.did:4e5f6a7b"/>'
+            '<photoshop:TextLayers><rdf:Bag>'
+            '<rdf:li photoshop:LayerName="note" photoshop:LayerText="meet me at the old pier"/>'
+            f'<rdf:li><rdf:Description photoshop:LayerName="hint" photoshop:LayerText="{layer_text}"/></rdf:li>'
+            '</rdf:Bag></photoshop:TextLayers>'
+            '</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>').encode("utf-8") + bytes(64)
+
+
+def jpeg_with_junk(hidden):
+    """A JPEG with bytes that belong to no segment, which viewers skip: two stray bytes just before
+    its EXIF segment, and `hidden` between that segment and the quantization tables."""
+    exif = jpeg_segment(0xE1, b"Exif\x00\x00" + exif_bytes([(0x013B, 2, "Kt5")]))
+    whole = jpeg_parts()
+    return whole[:20] + b"\x12\x34" + exif + hidden + whole[20:]   # after the JFIF header
+
+
+def camera_photo(thumbnail, fill=0):
+    """A JPEG with an EXIF segment whose IFD1 points at a small JPEG thumbnail, as cameras write it,
+    with `fill` FF fill bytes before that segment's marker (the standard allows them)."""
+    exif = exif_with_thumbnail([(0x010F, 2, "Canon"), (0x0110, 2, "EOS 5D")], thumbnail)
+    whole = jpeg_parts()
+    return whole[:20] + b"\xff" * fill + jpeg_segment(0xE1, b"Exif\x00\x00" + exif) + whole[20:]
+
+
+def device_segments(comment):
+    """APP segments real devices write: GoPro's (APP6), Qualcomm's camera settings (APP7, many
+    Android phones), a C2PA content credential in a JUMBF box (APP11), and `comment` as a Unicode
+    comment (APP10: "UNICODE", a zero byte, then UTF-16 text, high byte first)."""
+    return (jpeg_segment(0xE6, b"GoPro\x00" + bytes(40))
+            + jpeg_segment(0xE7, b"\x1aQualcomm Camera Attributes" + bytes(60))
+            + jpeg_segment(0xEA, b"UNICODE\x00" + comment.encode("utf-16-be"))
+            + jpeg_segment(0xEB, b"JP" + struct.pack(">HI", 1, 1) + struct.pack(">I", 32) + b"jumb" + bytes(24)))
+
+
+SAMPLES += [
+    # Fix 1: GPS and XMLPacket fields of an unexpected type crashed the whole metadata check
+    Sample("exif_odd_gps.jpg",
+           jpeg_with_exif(exif_bytes([(0x013B, 2, b64(b"sample{whole_number_gps}")), (0x02BC, 3, [1, 2, 3])],
+                                     gps=GPS_WHOLE_NUMBERS)),
+           "JPEG image", ["sample{whole_number_gps}"],
+           "GPS degrees stored as whole numbers, an XMLPacket field holding numbers, and a base64 flag in Artist",
+           "base64"),
+    # Fix 2: two thumbnails, each saved under its own name
+    Sample("photoshop_thumbs.jpg", photoshop_photo(jpeg_parts(width=160, height=120), jpeg_parts(width=160, height=107)),
+           "JPEG image", [], "a photo saved by Photoshop, with an EXIF thumbnail and Photoshop's own",
+           inside={"photoshop_thumbs.thumbnail.jpg": [], "photoshop_thumbs.thumbnail2.jpg": []}),
+    # Fixes 4 and 10: values kept as attributes of list items, in a packet padded with zero bytes
+    Sample("xmp_history.jpg", jpeg_with_exif(xmp=photoshop_xmp(b64(b"sample{layer_text}"))),
+           "JPEG image", ["sample{layer_text}"],
+           "a base64 flag in the words of a Photoshop text layer (XMP photoshop:LayerText)", "base64"),
+    # Fix 5: bytes between segments, and fill bytes
+    Sample("jpeg_junk.jpg", jpeg_with_junk(base64.b64encode(b"sample{skipped_by_viewers}")), "JPEG image",
+           ["sample{skipped_by_viewers}"], "a base64 flag in bytes between two JPEG segments, which viewers skip",
+           "base64", inside={"jpeg_junk_between_0x3a.txt": ["sample{skipped_by_viewers}"]}),   # the bytes sit at 0x3a
+    Sample("jpeg_fill.jpg", camera_photo(jpeg_parts(width=160, height=120), fill=2), "JPEG image",
+           [], "fill bytes (FF FF) before the EXIF segment: allowed, and its thumbnail is still a thumbnail",
+           inside={"jpeg_fill.thumbnail.jpg": []}),
+    # Fix 6: APP segments real devices write are known, and APP10's Unicode comment is read
+    Sample("jpeg_device_apps.jpg", jpeg_parts(device_segments(b64(b"sample{unicode_comment}"))), "JPEG image",
+           ["sample{unicode_comment}"], "APP segments from GoPro, Qualcomm and C2PA, and a base64 flag in a "
+           "Unicode comment (APP10)", "base64"),
+]
+
+
 def build(folder=SAMPLES_DIR):
     """Write every sample into the folder and return the folder."""
     folder = Path(folder)

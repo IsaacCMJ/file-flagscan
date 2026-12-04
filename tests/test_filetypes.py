@@ -26,7 +26,9 @@ class WrongExtension(unittest.TestCase):
 
     def test_a_fitting_name_gets_no_warning(self):
         _, out, _ = run("sample", sample("whole.png"), sample("photo.jpg"), sample("notes.gz"), sample("plain_flag.txt"))
-        self.assertNotIn("[!]", out)
+        # no wrong-extension warning. (photo.jpg is a JPEG start plus random bytes, which the JPEG
+        # segments check, since Step 23, rightly calls damaged; that warning isn't about its name)
+        self.assertNotIn("[!] named", out)
 
     def test_an_extension_the_tool_doesnt_know_says_nothing(self):
         _, out, _ = run("sample", sample("binary_flag.dat"), sample("noise.dat"))

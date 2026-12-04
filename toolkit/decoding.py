@@ -10,6 +10,7 @@ To add a decoder: write a function below and put @decoder("name") on it.
 """
 import base64
 import binascii
+import itertools
 import re
 import urllib.parse
 from collections import deque
@@ -404,6 +405,74 @@ def ordered_pieces(data):
 def pieces(data, limit=DEFAULT_PIECES):
     """The first `limit` parts worth trying (see ordered_pieces), best first."""
     return ordered_pieces(data)[:limit]
+
+
+EVERY_PIECE_BELOW = 1_000_000   # a text smaller than this (in bytes) has all its pieces listed and counted
+_LINE = re.compile(rb"([^\r\n]*)(?:\r\n|\r|\n)")
+
+
+def _lines(data):
+    """The lines of a text one at a time, split where bytes.splitlines() splits, without making
+    them all at once (rockyou.txt has 14 million)."""
+    end = 0
+    for match in _LINE.finditer(data):
+        yield match.group(1)
+        end = match.end()
+    if end < len(data):
+        yield data[end:]
+
+
+def line_count(data):
+    """How many lines bytes.splitlines() would give, counted without making them."""
+    breaks = data.count(b"\n") + data.count(b"\r") - data.count(b"\r\n")
+    return breaks + (1 if data and data[-1:] not in (b"\n", b"\r") else 0)
+
+
+def first_pieces(data, limit):
+    """The first `limit` pieces of ordered_pieces(data), and how many there are: (pieces, total,
+    exact). The same pieces in the same order, but for a big text the walk stops as soon as
+    nothing later can make the cut, instead of making millions of pieces only to keep 500 of them.
+    Then `total` is the text's number of lines and `exact` is False."""
+    if len(data) < EVERY_PIECE_BELOW:
+        every = ordered_pieces(data)
+        return every[:limit], len(every), True
+    seen = set()
+    whole, encoded, tokens, plain = [], [], [], []
+    cut = False   # whether anything was left out, so the count is no longer exact
+
+    def take(bucket, where, piece):
+        piece = piece.strip()
+        if len(piece) >= 8 and piece not in seen:
+            seen.add(piece)
+            bucket.append((where, piece))
+
+    take(whole, "the whole text", data)
+    room = limit - len(whole)   # what's left for the lines and runs, best first
+    if room <= 0:
+        return whole[:max(limit, 0)], line_count(data), False
+    lines = _lines(data)
+    first, second = next(lines, None), next(lines, None)
+    if second is not None:   # more than one line, as in ordered_pieces
+        for number, line in enumerate(itertools.chain([first, second], lines), 1):
+            if _looks_encoded(line):
+                take(encoded, f"line {number}", line)
+                if len(encoded) >= room:
+                    cut = True   # every place is taken by an encoded-looking line: nothing else can get in
+                    break
+            elif len(plain) < room:
+                take(plain, f"line {number}", line)
+            else:
+                cut = True   # a plain line that would only come after the ones kept
+    if room > len(encoded):
+        for match in _TOKEN.finditer(data):
+            take(tokens, f"offset 0x{match.start():x}", match.group())
+            if len(encoded) + len(tokens) >= room:
+                cut = True
+                break
+    chosen = (whole + encoded + tokens + plain)[:limit]
+    if not cut and len(whole + encoded + tokens + plain) <= limit:
+        return chosen, len(chosen), True
+    return chosen, line_count(data), False
 
 
 # ---------------------------------------------------------------- the search
