@@ -30,6 +30,7 @@ class Context:
     """What every check is told about the run."""
     prefix: str     # the flag prefix from the command line
     config: dict    # everything in flagscan.toml
+    passphrases: tuple = ()   # passphrases typed with --passphrase, in the order typed (since Step 26)
 
 
 @dataclass

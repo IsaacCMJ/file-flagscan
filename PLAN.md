@@ -92,7 +92,7 @@ flag prefix + files --> Target --> Engine --> Sequence (from config) --> Checks 
 | Part | Its one job | What this makes easy later |
 |---|---|---|
 | **Target** | The thing being examined: its bytes, a name, and how we got to it. A file you passed in and a file found inside another file are both Targets | New kinds of input |
-| **Check** | One trick per file in `checks/`. Takes a Target (plus the run's context: flag prefix and config), returns Findings. Doesn't print, doesn't write files, doesn't call other checks. May declare a title, its name in the progress report (since Step 33) | Adding a trick means adding one file |
+| **Check** | One trick per file in `checks/`. Takes a Target (plus the run's context: flag prefix, config, and since Step 26 any passphrases typed with `--passphrase`), returns Findings. Doesn't print, doesn't write files, doesn't call other checks. May declare a title, its name in the progress report (since Step 33) | Adding a trick means adding one file |
 | **Finding** | What a check reports: a flag, a note, a warning, a next action, new data to examine, a file to save without examining it (since Step 21), or a step: what one step of the scan did, shown as progress (since Step 33) | New output formats; following data inside data |
 | **Sequence** | A list in the config file: which checks run for which kind of file, in what order, per profile (quick / full) | Changing the search order without touching code |
 | **Engine** | The only loop. Takes Targets from a queue, runs their sequence, queues any new data, skips repeats, enforces limits. If a check crashes, it reports that and carries on | A broken new check can't break a scan |
@@ -567,6 +567,7 @@ Isaac decides when one becomes a step.
 | 2026-12-02 | More than 3 EXIF problems of one kind are counted, naming the first 3 (fix 8); the step line says `EXIF found, but it couldn't be read` instead of "no EXIF or XMP" (fix 9); zero bytes and spaces after an XMP packet are trimmed (fix 10); an unknown APP segment's note carries its offset, so segments that look alike get a note each (fix 11) | Claude's choice (v0.5 fixes 8 to 11) | 23, 24 |
 | 2026-12-03 | After junk, the walk picks up at the very next segment when that segment is clearly real (an APP segment it knows by name, a plain-text comment, tables whose sizes add up) and more junk follows it, the way a viewer does. Otherwise it still waits for segments that run cleanly to the picture data | Claude's choice, found while building fix 5: with two patches of junk, the first swallowed the EXIF segment between them. In 200 runs of random 20 KB junk, none was split by chance | 23 |
 | 2026-12-03 | The table of known APP segments moved from the jpeg_segments check into `toolkit/jpeg.py`, beside the shared walk | Claude's choice. The walk needs it to tell a real segment after junk | 23 |
+| 2026-12-03 | Passphrases typed with `--passphrase` travel in the run's context, next to the flag prefix: `Context` gains a third field, `passphrases`, in the order typed | Isaac's choice. Both come from the command line, and the change only adds: no other check changes. Committed on its own, like Step 21's "saved file" kind | 26 |
 
 ## 10. Plan change log
 

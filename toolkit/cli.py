@@ -19,6 +19,8 @@ example: python flagscan.py hkcert26 chall.png notes.txt
          python flagscan.py hkcert26 chall.png --profile full
          python flagscan.py hkcert26 --text 'aGtjZXJ0MjZ7...'     scans text you paste, no file needed
          python flagscan.py hkcert26 chall.png --quiet     shows only the findings, not each step as it runs
+         python flagscan.py hkcert26 photo.jpg --passphrase sunset     also tries this steghide passphrase
+                                                         (give --passphrase again for more)
          python flagscan.py --list        shows every check and next-move rule
          python flagscan.py --tools       shows which outside tools (steghide, zsteg...) are installed
 
@@ -166,6 +168,7 @@ def main(argv=None):
     parser.add_argument("--profile", default="quick")
     parser.add_argument("--text")
     parser.add_argument("-q", "--quiet", action="store_true")  # no step-by-step progress lines
+    parser.add_argument("--passphrase", action="append", default=[])  # may be given again for more
     parser.add_argument("prefix", nargs="?")
     parser.add_argument("files", nargs="*")
     try:
@@ -184,7 +187,7 @@ def main(argv=None):
         print(f"error: {problem}\n\n{USAGE}", file=sys.stderr)
         return 2
     try:
-        context = Context(prefix=args.prefix, config=load_config())
+        context = Context(prefix=args.prefix, config=load_config(), passphrases=tuple(args.passphrase))
         if args.profile not in profiles(context.config):
             known = ", ".join(profiles(context.config)) or "none"
             raise SequenceError(f"the config has no profile called {args.profile} (it has: {known})")
