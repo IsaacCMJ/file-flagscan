@@ -51,14 +51,6 @@ class Gathering(unittest.TestCase):
     def test_a_comment(self):
         self.assertEqual(clues(run_on([note("comment: sunset")])), [("sunset", "the comment")])
 
-    def test_a_zip_comment(self):
-        self.assertEqual(clues(run_on([note("zip comment: sunset", check="archives")])),
-                         [("sunset", "the zip comment")])
-
-    def test_a_png_text_chunk(self):
-        self.assertEqual(clues(run_on([note("text chunk Comment: sunset", check="png_chunks")])),
-                         [("sunset", "the Comment text chunk")])
-
     def test_an_exif_field(self):
         self.assertEqual(clues(run_on([note("EXIF Artist: moonlight", check="metadata")])),
                          [("moonlight", "EXIF Artist")])

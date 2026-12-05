@@ -67,13 +67,13 @@ def _source(finding):
     """For a note that carries text from inside the file, return (the text, where it came from, rank).
     Rank 1 is a place a person usually writes (a comment, a title); rank 2 is everywhere else.
     None for a note that carries no such text (a field count, a GPS position, a "couldn't be read" line)."""
+    # Only the notes that an earlier check can leave on a JPEG, BMP or WAV (the files this check runs
+    # on) are handled: a JPEG comment, a readable or keyword string, EXIF/XMP fields, and the text at
+    # the start of a BMP's pixel bits. A PNG text chunk and a zip comment can seed a passphrase too,
+    # but only under the wider "between files" reach (in the Backlog), so they are left for then.
     message = finding.message
-    for prefix, label in (("comment: ", "the comment"), ("zip comment: ", "the zip comment")):
-        if message.startswith(prefix):
-            return message[len(prefix):], label, 1
-    if message.startswith("text chunk "):
-        key, _, text = message[len("text chunk "):].partition(": ")
-        return text, f"the {key} text chunk", 1
+    if message.startswith("comment: "):
+        return message[len("comment: "):], "the comment", 1
     if message.startswith("readable: "):
         how = f" ({finding.how})" if finding.how else ""
         return message[len("readable: "):], f"decoded text{how}", 2
