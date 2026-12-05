@@ -31,9 +31,14 @@ NOTE_PREFIX = "possible passphrase: "   # how each clue is written; the steghide
 DEFAULT_CLUES = 20                       # the most clues listed (and tried) per picture; [limits] clues
 MAX_LENGTH = 40                          # a whole text this long or shorter counts as a clue on its own
 
-# A labelled line: "password is sunset", "key: sunset", "passphrase = sunset". The value is whatever
-# follows, up to the end of the (already one-line) text. Tried first, as the likeliest passphrase.
-LABEL = re.compile(r'\b(passphrase|password|pass|key|secret)\b\s*(?:is|are|=|:)\s*(\S.*)', re.IGNORECASE)
+# A labelled line: "password is sunset", "key: sunset", "passphrase = sunset". The value is what
+# follows the label, up to the end of the text or of the sentence/clause (a comma, full stop,
+# semicolon, or ? or !), so trailing prose ("...is sunset. Keep it secret.") is left off. The joiner
+# "is"/"are" must be a whole word, so "key island" is not read as key -> "land". Tried first, as the
+# likeliest passphrase.
+LABEL = re.compile(r'\b(passphrase|password|pass|key|secret)\b'
+                   r'(?:\s+(?:is|are)\s+|\s*[:=]\s*)'
+                   r'(\S[^,.;!?\n]*)', re.IGNORECASE)
 
 # EXIF and XMP fields a person usually writes by hand, so a passphrase is likelier there than in a
 # field the camera fills in. Clues from these are tried before the rest (rank 1, not rank 2).

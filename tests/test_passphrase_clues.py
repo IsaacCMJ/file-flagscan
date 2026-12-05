@@ -56,8 +56,8 @@ class Gathering(unittest.TestCase):
                          [("sunset", "the zip comment")])
 
     def test_a_png_text_chunk(self):
-        self.assertEqual(clues(run_on([note("text chunk 'Comment': sunset", check="png_chunks")])),
-                         [("sunset", "the 'Comment' text chunk")])
+        self.assertEqual(clues(run_on([note("text chunk Comment: sunset", check="png_chunks")])),
+                         [("sunset", "the Comment text chunk")])
 
     def test_an_exif_field(self):
         self.assertEqual(clues(run_on([note("EXIF Artist: moonlight", check="metadata")])),
@@ -122,6 +122,17 @@ class Labelled(unittest.TestCase):
     def test_the_label_value_is_tried_before_the_whole_text(self):
         # the labelled value ranks first; the whole line is still offered, after it
         self.assertEqual(values(run_on([note("comment: the key is alpha")])), ["alpha", "the key is alpha"])
+
+    def test_the_value_stops_at_the_sentence_end(self):
+        # a passphrase followed by prose: only the passphrase is pulled out (the whole line is 44
+        # characters, over the 40-character limit, so it isn't offered whole)
+        self.assertEqual(values(run_on([note("comment: The passphrase is swordfish. Keep it secret.")])),
+                         ["swordfish"])
+
+    def test_a_joiner_inside_a_word_is_not_a_label(self):
+        # "key island is beautiful": the "is" belongs to "island", so no value is pulled out, and only
+        # the whole short line is a clue
+        self.assertEqual(values(run_on([note("comment: key island is beautiful")])), ["key island is beautiful"])
 
 
 class Ranking(unittest.TestCase):
