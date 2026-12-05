@@ -14,8 +14,9 @@ from unittest import mock
 import make_samples
 from tests.helpers import INSTALLED, blocks, run, sample
 from toolkit import checks, tools
+from toolkit.checks.passphrase_clues import NOTE_PREFIX
 from toolkit.config import load_config
-from toolkit.model import Context, Kind, Target
+from toolkit.model import Context, Finding, Kind, Target
 from toolkit.tools import Result
 
 PREFIX = make_samples.PREFIX
@@ -51,11 +52,22 @@ class FakeSteghide:
         return [args[args.index("-p") + 1] for args in self.commands if args[0] == "extract"]
 
 
-def check_with(fake, passphrases=(), name="photo.jpg", data=None, depth=0):
-    """Run the steghide check alone on one target, with the fake in place of the real program."""
+def clue_notes(*clues):
+    """Clue notes as the passphrase_clues check leaves them: a bare clue, or (clue, where it came from)."""
+    made = []
+    for clue in clues:
+        text, source = clue if isinstance(clue, tuple) else (clue, "")
+        made.append(Finding(Kind.NOTE, NOTE_PREFIX + text, check="passphrase_clues", where=source))
+    return made
+
+
+def check_with(fake, passphrases=(), name="photo.jpg", data=None, depth=0, found=()):
+    """Run the steghide check alone on one target, with the fake in place of the real program.
+    `found` are findings the scan reports on this same target (the clue notes it reads)."""
     target = Target(name, data if data is not None else make_samples.jpeg_bytes(), depth=depth)
+    context = Context(PREFIX, load_config(), tuple(passphrases), tuple((target, finding) for finding in found))
     with mock.patch.object(tools, "run", fake):
-        return CHECK.run(target, Context(PREFIX, load_config(), tuple(passphrases)))
+        return CHECK.run(target, context)
 
 
 def of_kind(findings, kind):
@@ -184,6 +196,54 @@ class NothingCameOut(unittest.TestCase):
         out = scan_with(FakeSteghide(passphrase="secret"), sample("whole.jpg"))
         self.assertNotIn(GENERAL_ADVICE, out)
         self.assertIn("1. If the challenge gives a passphrase anywhere, try it:", out, "specific advice comes first")
+
+
+class Clues(unittest.TestCase):
+    """Since Step 26b: after the empty and typed passphrases, steghide tries the clues the
+    passphrase_clues check found in this same file, which reach it as notes in the context."""
+
+    def test_clues_are_tried_after_the_empty_and_typed_ones(self):
+        fake = FakeSteghide(passphrase="never")
+        check_with(fake, passphrases=("typed",), found=clue_notes("one", "two"))
+        self.assertEqual(fake.tried(), ["", "typed", "one", "two"])
+
+    def test_a_clue_that_works_names_where_it_came_from(self):
+        fake = FakeSteghide(passphrase="old pier")
+        findings = check_with(fake, found=clue_notes(("old pier", "the comment")))
+        self.assertEqual(fake.tried(), ["", "old pier"])
+        self.assertEqual(of_kind(findings, Kind.WARNING),
+                         ['steghide: a hidden file "note.txt" (41 bytes) came out with "old pier", a clue from the comment'])
+
+    def test_a_clue_already_tried_is_not_tried_again(self):
+        fake = FakeSteghide(passphrase="never")
+        check_with(fake, passphrases=("old pier",), found=clue_notes("old pier", "old pier"))
+        self.assertEqual(fake.tried(), ["", "old pier"], "the typed one, and the clue, are the same passphrase")
+
+    def test_nothing_came_out_counts_the_clues(self):
+        fake = FakeSteghide(passphrase="never")
+        findings = check_with(fake, passphrases=("typed",), found=clue_notes("one", "two", "three"))
+        self.assertEqual(of_kind(findings, Kind.STEP),
+                         ['Steghide: nothing came out with 5 passphrases (empty, "typed", 3 clues from the file)'])
+
+    def test_one_clue_is_counted_in_the_singular(self):
+        fake = FakeSteghide(passphrase="never")
+        findings = check_with(fake, found=clue_notes("only one"))
+        self.assertEqual(of_kind(findings, Kind.STEP),
+                         ['Steghide: nothing came out with 2 passphrases (empty, 1 clue from the file)'])
+
+    def test_only_this_files_clues_are_read(self):
+        fake = FakeSteghide(passphrase="never")
+        target = Target("photo.jpg", make_samples.jpeg_bytes())
+        other = Target("other.jpg", b"x")
+        found = ((other, clue_notes("theirs")[0]), (target, clue_notes("mine")[0]))
+        with mock.patch.object(tools, "run", fake):
+            CHECK.run(target, Context(PREFIX, load_config(), (), found))
+        self.assertEqual(fake.tried(), ["", "mine"])
+
+    def test_without_the_clue_check_there_are_no_clues(self):
+        fake = FakeSteghide(passphrase="never")
+        check_with(fake, passphrases=("typed",))   # nothing in context.found
+        self.assertEqual(fake.tried(), ["", "typed"])
 
 
 class CannotRun(unittest.TestCase):

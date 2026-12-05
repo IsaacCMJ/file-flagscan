@@ -1098,6 +1098,37 @@ SAMPLES += [
 ]
 
 
+# Step 26b: passphrase clues. Each of these is the "old pier" steghide sample above with the
+# passphrase left somewhere the scan already reads -- a comment, an EXIF field -- so the clue
+# check finds it and steghide opens the file with no passphrase typed. Built in Python from the
+# stored sample (no new stored files): steghide reads the hidden file by content, so adding a
+# segment leaves it untouched. The flag that comes out is steghide_passphrase.jpg's own.
+CLUE_FLAG = "sample{typed_on_the_command_line}"   # what the "old pier" sample hides, now reached by a clue
+
+
+def with_segment(jpeg, segment):
+    """The JPEG with one more segment right after its start marker (FF D8)."""
+    return jpeg[:2] + segment + jpeg[2:]
+
+
+def exif_app1(ifd0):
+    """An APP1 Exif segment carrying the given IFD0 fields, to drop into a JPEG."""
+    return jpeg_segment(0xE1, b"Exif\x00\x00" + exif_bytes(ifd0))
+
+
+SAMPLES += [
+    Sample("steghide_clue_comment.jpg",
+           with_segment(stored("steghide_passphrase.jpg"), jpeg_segment(0xFE, b"the passphrase is old pier")),
+           "JPEG image", [], 'the steghide passphrase written in a JPEG comment ("the passphrase is old pier"): '
+           "the clue check reads it out, so steghide opens the file with nothing typed", needs="steghide",
+           inside={"steghide_clue_comment.steghide.flag.txt": [CLUE_FLAG]}),
+    Sample("steghide_clue_artist.jpg",
+           with_segment(stored("steghide_passphrase.jpg"), exif_app1([(0x013B, 2, "old pier")])),
+           "JPEG image", [], "the passphrase in the EXIF Artist field, a place a person writes by hand",
+           needs="steghide", inside={"steghide_clue_artist.steghide.flag.txt": [CLUE_FLAG]}),
+]
+
+
 def build(folder=SAMPLES_DIR):
     """Write every sample into the folder and return the folder."""
     folder = Path(folder)
