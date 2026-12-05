@@ -109,6 +109,45 @@ class FollowingNewData(unittest.TestCase):
         self.assertTrue(any("over the limit of 10" in finding.message for finding in results[0][1]))
 
 
+class WhatCameBefore(unittest.TestCase):
+    """Since Step 26b: each check is told what the scan found before it, in its context's `found`."""
+
+    def setUp(self):
+        self.told = []   # (the target a check ran on, what it was told: (target name, message) pairs)
+
+    def remember(self, target, context):
+        seen = [(earlier.name, finding.message) for earlier, finding in context.found if finding.kind is not Kind.STEP]
+        self.told.append((target.name, seen))
+        return []
+
+    def test_a_check_is_told_what_the_checks_before_it_found_here(self):
+        checks = {"a": make_check("a", note("a ran")), "listen": make_check("listen", self.remember)}
+        scan(Target("f", b"x"), checks, config(["a", "listen"]))
+        self.assertEqual(self.told, [("f", [("f", "a ran")])])
+
+    def test_and_what_was_found_in_the_things_examined_before(self):
+        checks = {"unpack": make_check("unpack", FollowingNewData.unpack), "listen": make_check("listen", self.remember)}
+        scan(Target("box", b"outer"), checks, config(["unpack", "listen"]))
+        self.assertEqual(self.told, [("box", [("box", "something inside")]),
+                                     ("inner.txt", [("box", "something inside"), ("inner.txt", "looked at inner.txt")])])
+
+    def test_each_finding_comes_with_the_target_it_was_found_in(self):
+        checks = {"unpack": make_check("unpack", FollowingNewData.unpack)}
+        pairs = []
+        checks["listen"] = make_check("listen", lambda target, context: pairs.append(context.found) or [])
+        (box, _), (inner, _) = scan(Target("box", b"outer"), checks, config(["unpack", "listen"]))
+        self.assertIs(pairs[1][0][0], box)
+        self.assertIs(pairs[1][-1][0], inner, "the latest finds come last")
+
+    def test_a_new_scan_starts_with_nothing_found(self):
+        checks = {"a": make_check("a", note("a ran")), "listen": make_check("listen", self.remember)}
+        context = Context(prefix="sample", config=config(["listen", "a"]))
+        list(engine.scan(Target("first", b"1"), context, checks))
+        list(engine.scan(Target("second", b"2"), context, checks))
+        self.assertEqual(self.told, [("first", []), ("second", [])])
+        self.assertEqual(context.found, (), "the context the scan was given stays as it was")
+
+
 class Crashes(unittest.TestCase):
     def test_a_crashing_check_becomes_a_warning_and_the_rest_still_run(self):
         def broken(target, context):

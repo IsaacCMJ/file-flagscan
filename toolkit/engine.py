@@ -10,9 +10,15 @@ Progress: every check that runs leaves a step line saying what it did ("Flag sea
 spotted"). A check may write its own (the decode check writes one per decoder); for the others
 the engine works one out from what they found. Each line is handed to `progress` the moment
 its check finishes, so the report can show it live.
+
+What came before: each check is told, in its context's `found`, what the scan has found so far:
+in the things examined before this one, and in this one by the checks that ran before it. So a
+check can build on earlier finds (steghide tries passphrases spotted in a comment) without
+calling another check. A new scan starts with nothing found.
 """
 import hashlib
 from collections import deque
+from dataclasses import replace
 
 from .advisor import advise
 from .checks import default_title
@@ -74,13 +80,16 @@ def outcome(found):
     return "nothing spotted"
 
 
-def run_checks(target, names, checks, context, type_key=None, progress=None):
+def run_checks(target, names, checks, context, type_key=None, progress=None, earlier=()):
     """Run the named checks on one target, in order. A check that crashes becomes a warning.
 
     A check that declares file types is skipped for any other type, so one list can serve every file.
     Each check that runs leaves step lines; they are passed to `progress.step` as soon as it finishes.
+    Each check's context says what was found before it: `earlier` ((target, finding) pairs from the
+    things examined before this one), then what the checks before it found here.
     """
     findings, ran = [], []
+    earlier = tuple(earlier)
     for name in names:
         if name not in checks:
             findings.append(Finding(Kind.WARNING, f"the config names a check that doesn't exist: {name}", check="engine"))
@@ -95,7 +104,8 @@ def run_checks(target, names, checks, context, type_key=None, progress=None):
                 progress.step(target, steps[0])
             continue
         try:
-            found = list(checks[name].run(target, context))
+            told = replace(context, found=earlier + tuple((target, finding) for finding in findings))
+            found = list(checks[name].run(target, told))
             ran.append(name)
             steps = [finding for finding in found if finding.kind is Kind.STEP]
             if not steps:
@@ -124,6 +134,7 @@ def scan(first, context, checks, profile="quick", progress=None):
     queue = deque([first])
     seen = {hashlib.sha1(first.data).digest()}
     examined = 0
+    found_so_far = []   # (target, finding) for everything found in this scan so far, told to later checks
     while queue:
         target = queue.popleft()
         examined += 1
@@ -131,7 +142,8 @@ def scan(first, context, checks, profile="quick", progress=None):
             progress.begin(target)
         type_key, _ = identify(target.data)
         findings = run_checks(target, sequence_for(type_key, profile, context.config), checks, context, type_key,
-                              progress)
+                              progress, found_so_far)
+        found_so_far += [(target, finding) for finding in findings]
         for finding in list(findings):
             child = finding.data if finding.kind is Kind.DATA else None
             if child is None:

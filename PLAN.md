@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Step 26 (steghide) is built and waiting for Isaac's merge; Step 26b (passphrases found in the scan) comes next · **Version:** v0.5 on main (2026-12-03: Steps 23 and 24 and both reviews' fixes merged) · **Last updated:** 2026-12-03
+> **Status:** Step 26b (passphrase clues) is being built, on top of Step 26 (steghide), which waits for Isaac's merge · **Version:** v0.5 on main (2026-12-03: Steps 23 and 24 and both reviews' fixes merged) · **Last updated:** 2026-12-04
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -92,7 +92,7 @@ flag prefix + files --> Target --> Engine --> Sequence (from config) --> Checks 
 | Part | Its one job | What this makes easy later |
 |---|---|---|
 | **Target** | The thing being examined: its bytes, a name, and how we got to it. A file you passed in and a file found inside another file are both Targets | New kinds of input |
-| **Check** | One trick per file in `checks/`. Takes a Target (plus the run's context: flag prefix, config, and since Step 26 any passphrases typed with `--passphrase`), returns Findings. Doesn't print, doesn't write files, doesn't call other checks. May declare a title, its name in the progress report (since Step 33) | Adding a trick means adding one file |
+| **Check** | One trick per file in `checks/`. Takes a Target (plus the run's context: flag prefix, config, since Step 26 any passphrases typed with `--passphrase`, and since Step 26b what earlier checks found in the same scan), returns Findings. Doesn't print, doesn't write files, doesn't call other checks. May declare a title, its name in the progress report (since Step 33) | Adding a trick means adding one file |
 | **Finding** | What a check reports: a flag, a note, a warning, a next action, new data to examine, a file to save without examining it (since Step 21), or a step: what one step of the scan did, shown as progress (since Step 33) | New output formats; following data inside data |
 | **Sequence** | A list in the config file: which checks run for which kind of file, in what order, per profile (quick / full) | Changing the search order without touching code |
 | **Engine** | The only loop. Takes Targets from a queue, runs their sequence, queues any new data, skips repeats, enforces limits. If a check crashes, it reports that and carries on | A broken new check can't break a scan |
@@ -580,6 +580,7 @@ Isaac decides when one becomes a step.
 | 2026-12-03 | A file steghide can't read (a 32-bit BMP, a JPEG too damaged to follow) gets a note in steghide's own words, and the other passphrases aren't tried; nor are they after a run is stopped at the time limit. Without steghide the check says "skipped" with the install command, and keeps the general advice as its own | Claude's choice. Another passphrase can't change either answer; the advice still helps whoever runs steghide elsewhere | 26 |
 | 2026-12-03 | The steghide samples were made once with steghide and are kept in git, in `stored_samples/`; `python make_samples.py --steghide` makes them again | Claude's choice, as section 5 planned for samples that need an outside tool to create. steghide's way of hiding exists only inside steghide | 5, 26 |
 | 2026-12-03 | In the tests, a steghide run made before with the same arguments and the same file contents gives its answer again without starting steghide (`tests/helpers.py`). flagscan itself still runs steghide every time | Claude's choice. The suite ran steghide 295 times, only 43 of them different, which took the Windows suite from 112 s to 276 s; it now takes 103 s. Every different run still reaches the real steghide | 26 |
+| 2026-12-04 | Each check is told, in its context's `found`, what the scan found before it: in the things examined before, and in this one by the checks that ran before it, as (the Target, the Finding) pairs. Checks only read it, and a new scan starts with nothing | Isaac's choice (a clue check that reads what earlier checks found). No working check changes. Committed on its own, like Step 26's `passphrases` | 26b |
 
 ## 10. Plan change log
 

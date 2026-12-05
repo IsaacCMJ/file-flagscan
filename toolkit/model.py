@@ -31,6 +31,8 @@ class Context:
     prefix: str     # the flag prefix from the command line
     config: dict    # everything in flagscan.toml
     passphrases: tuple = ()   # passphrases typed with --passphrase, in the order typed (since Step 26)
+    found: tuple = ()         # what earlier checks found in this scan, oldest first, as (the Target it was found
+                              # in, the Finding) pairs; the engine fills it in for each check (since Step 26b)
 
 
 @dataclass
