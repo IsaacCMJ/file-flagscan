@@ -25,10 +25,18 @@ exiftool's answer is sorted into three piles:
     only say which edition of the format the file follows.
   * Listed. Every other field that holds text, by group and name ("IPTC Caption-Abstract: ..."),
     run through the flag search and the decoders (dates are listed but not decoded: decoding the
-    digits only invents nonsense).
+    digits only invents nonsense). The same text again under a language ending ("Copyright" and
+    "Copyright-en-US" in a font) is listed once. At most 50 fields are listed (a binary plist can
+    hold hundreds); the rest are still searched and decoded.
+In a text file every field is a piece of the text (a JSON key, an HTML title, an SVG attribute),
+which the flag search and the decoders already read whole, so nothing is listed or decoded. The
+fields are still searched for flags, because exiftool has undone the text's own escaping:
+"&#115;ample{...}" in HTML and "\\u0073ample{...}" in JSON come out as "sample{...}".
+A flag in exiftool's text that an earlier check already reported (a caption stored as plain text,
+which the flag search saw) is not reported again: the step line counts only what exiftool added.
 exiftool's warnings and errors ("Invalid xref table") are listed too, as they say a file is
 damaged or was edited by hand, except in JPEG, PNG and zip files, whose structure flagscan's own
-checks walk and report on.
+checks walk and report on, and in text files, where they only say the text isn't tidy HTML or XML.
 
 exiftool runs through the tool adapter (toolkit/tools.py), here or inside WSL, on every file in
 every scan (Isaac's choice): about a third of a second each from Windows. The copy is always
@@ -62,8 +70,11 @@ SHOWN_ELSEWHERE = {
     "zip": re.compile(r"ZIP:|File:Comment$"),                                           # archives
 }
 WALKED = {"jpg", "png", "zip"}   # file types whose structure flagscan's checks walk, reporting any problem
+TEXT = "text"                     # identify()'s name for a text file, which the other checks read whole
 COLOUR_PROFILE = re.compile(r"ICC(_Profile|-.*)?$")
 VERSION = re.compile(r".*Version$")
+LANGUAGE = re.compile(r"-[a-z]{2,3}(-[A-Z]{2})?$")   # exiftool's language ending on a field's name ("-en-US")
+MOST_LISTED = 50   # the most fields listed for one file; the rest are still searched and decoded
 DATE = re.compile(r"\d{4}:\d\d:\d\d( \d\d:\d\d(:\d\d(\.\d+)?)?([+-]\d\d:\d\d|Z)?)?")   # exiftool's way of writing a date
 BINARY = re.compile(r"\(Binary data \d+ bytes")   # what exiftool shows for raw bytes (searched elsewhere: they are in the file)
 # exiftool's ways of saying there is nothing for it to read (the file-type check already says a file is empty)
@@ -137,9 +148,10 @@ class _Budget:
 def sort_fields(fields, type_key):
     """Sort exiftool's fields into piles: (listed, searched only, shown elsewhere). The first two
     hold (label, text) pairs, such as ("IPTC Caption-Abstract", "..."); the last holds keys. Fields
-    with no text (numbers, raw bytes) and the groups never shown are in none of them."""
+    with no text (numbers, raw bytes), the groups never shown, and the same text again for another
+    language are in none of them. In a text file, every field is searched only."""
     elsewhere = SHOWN_ELSEWHERE.get(type_key)
-    listed, searched, shown = [], [], []
+    listed, searched, shown, seen = [], [], [], set()
     for key, value in fields.items():
         group, _, name = key.rpartition(":")
         if not group or group in NEVER or (group == "File" and name != "Comment"):
@@ -150,8 +162,12 @@ def sort_fields(fields, type_key):
         text = _text(value)
         if text is None or (DATE.fullmatch(text) and not text.strip("0: ")):
             continue   # no text, or a date of all zeros (no date was ever set)
-        pile = searched if COLOUR_PROFILE.match(group) or VERSION.match(name) else listed
-        pile.append((f"{group} {name}", text))
+        plain = LANGUAGE.sub("", name)   # "Copyright-en-US" is the Copyright, in one language
+        if (group, plain, text) in seen:
+            continue
+        seen.add((group, plain, text))
+        only_searched = type_key == TEXT or COLOUR_PROFILE.match(group) or VERSION.match(plain)
+        (searched if only_searched else listed).append((f"{group} {name}", text))
     return listed, searched, shown
 
 
@@ -161,7 +177,7 @@ def _problems(fields, type_key):
     said = [str(item) for item in (said if isinstance(said, list) else [said])]
     error = fields.get("ExifTool:Error")
     unread = error in NOT_READ or any(warning in NOT_READ for warning in said)
-    if type_key in WALKED:
+    if type_key in WALKED or type_key == TEXT:
         return [], unread
     notes = []
     if error and error not in NOT_READ:
@@ -191,8 +207,11 @@ def exiftool(target, context):
     if result.timed_out:
         return [step("exiftool", f"stopped after {seconds} seconds (see below)"),
                 tools.stopped("exiftool", "exiftool", seconds)]
+    if result.code is None:   # it couldn't be started at all
+        return [step("exiftool", "skipped: exiftool couldn't be started (see below)"),
+                Finding(Kind.WARNING, f"exiftool couldn't be started: {result.output}", check="exiftool")]
     fields = _answer(result.output)
-    if fields is None:   # it couldn't be started, or said something that isn't JSON
+    if fields is None:   # it said something that isn't JSON
         said = result.output.strip().splitlines()[-1] if result.output.strip() else "no answer"
         return [step("exiftool", "couldn't read its answer (see below)"),
                 Finding(Kind.WARNING, f"exiftool gave no answer flagscan can read: {_line(said)}", check="exiftool")]
@@ -200,25 +219,36 @@ def exiftool(target, context):
     findings, unread = _problems(fields, type_key)
     listed, searched, shown = sort_fields(fields, type_key)
     pattern, budget = flag_pattern(context.prefix), _Budget(context)
-    for label, text in listed:
+    for label, text in listed[:MOST_LISTED]:
         findings.append(Finding(Kind.NOTE, f"{label}: {_line(text)}", check="exiftool"))
+    if len(listed) > MOST_LISTED:
+        extra = len(listed) - MOST_LISTED
+        findings.append(Finding(Kind.NOTE, f"{extra} more field{'s' if extra != 1 else ''} not listed (at most "
+                                f"{MOST_LISTED} are), but searched for flags all the same", check="exiftool"))
     for label, text in listed + searched:
         data = text.encode("utf-8")
         # exiftool has already undone the file's own encoding (UTF-16, a PDF's hex or compressed
-        # objects), so the flag search runs on its text too: the raw-bytes search may not see it
+        # objects, HTML's &#...; and JSON's \u...), so the flag search runs on its text too: the
+        # raw-bytes search may not see it
         for match in pattern.finditer(data):
             findings.append(Finding(Kind.FLAG, match.group().decode("ascii"), check="exiftool", where=label,
                                     how="exiftool"))
-        if not DATE.fullmatch(text):
+        if type_key != TEXT and not DATE.fullmatch(text):   # the decode check reads a text file whole
             findings += budget.decode(data, context, label)
+    # a flag an earlier check already found in this file (plain text the flag search saw) is not news
+    already = {finding.message for owner, finding in context.found if owner is target and finding.kind is Kind.FLAG}
+    findings = [finding for finding in findings if not (finding.kind is Kind.FLAG and finding.message in already)]
 
-    flags = sum(1 for finding in findings if finding.kind is Kind.FLAG)
+    flags = len({finding.message for finding in findings if finding.kind is Kind.FLAG})   # one flag in two fields is one
     if flags:
         outcome = "flag found" if flags == 1 else f"{flags} flags found"
     elif listed:
         outcome = f"{len(listed)} field{'s' if len(listed) != 1 else ''} the other checks don't read"
     elif unread:
         outcome = "nothing: exiftool doesn't read this kind of file"
+    elif searched and type_key == TEXT:
+        count = "its one field is" if len(searched) == 1 else f"its {len(searched)} fields are"
+        outcome = f"nothing to list: {count} part of the text, which the other checks read (searched for flags)"
     elif searched:
         outcome = "nothing to list (only colour-profile and version fields, searched for flags)"
     elif shown:

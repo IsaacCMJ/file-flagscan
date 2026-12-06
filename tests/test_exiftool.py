@@ -144,6 +144,20 @@ class Listed(unittest.TestCase):
         findings = check_with(answer({"PDF:Author": "sample{in_the_author}"}), PDF, "paper.pdf")
         self.assertEqual(flags(findings), [("sample{in_the_author}", "PDF Author", "exiftool")])
 
+    def test_a_flag_the_scan_already_found_is_not_news(self):
+        # the caption is plain text in the file, so the flag search has already reported its flag
+        target = Target("photo.jpg", make_samples.jpeg_bytes())
+        earlier = (target, Finding(Kind.FLAG, "sample{in_the_caption}", check="flag_search", where="offset 0x2c"))
+        with mock.patch.object(tools, "run", Fake(answer({"IPTC:Caption-Abstract": "sample{in_the_caption}"}))):
+            findings = CHECK.run(target, Context(PREFIX, load_config(), (), (earlier,)))
+        self.assertEqual(flags(findings), [])
+        self.assertEqual(notes(findings), ["IPTC Caption-Abstract: sample{in_the_caption}"])
+        self.assertEqual(the_step(findings), "ExifTool: 1 field the other checks don't read (see below)")
+
+    def test_one_flag_in_two_fields_counts_once(self):
+        fields = {"PDF:Title": "sample{twice}", "XMP-dc:Title": "sample{twice}"}
+        self.assertEqual(the_step(check_with(answer(fields), PDF, "paper.pdf")), "ExifTool: flag found (see below)")
+
     def test_an_encoded_value_goes_through_the_decoders(self):
         encoded = make_samples.b64(b"sample{base64_in_the_title}")
         findings = check_with(answer({"PDF:Title": encoded}), PDF, "paper.pdf")
@@ -152,6 +166,57 @@ class Listed(unittest.TestCase):
     def test_a_date_is_listed_but_not_decoded(self):
         findings = check_with(answer({"PDF:CreateDate": "2004:08:24 12:24:31-07:00"}), PDF, "paper.pdf")
         self.assertEqual(notes(findings), ["PDF CreateDate: 2004:08:24 12:24:31-07:00"])
+
+    def test_the_same_text_in_another_language_is_listed_once(self):
+        # a font names everything twice: once plainly and once for English (US)
+        fields = {"Font:Copyright": "(c) 2010 STI", "Font:Copyright-en-US": "(c) 2010 STI",
+                  "Font:Copyright-de": "(c) 2010 STI GmbH", "Font:NameTableVersion-en-US": "Version 1.0.0"}
+        self.assertEqual(notes(check_with(answer(fields), make_samples.noise(64), "font.ttf")),
+                         ["Font Copyright: (c) 2010 STI", "Font Copyright-de: (c) 2010 STI GmbH"])
+
+    def test_at_most_50_fields_are_listed_but_every_one_is_searched(self):
+        # a binary plist (macOS settings) gives one field per key
+        fields = {f"PLIST:Key{number}": f"value number {number}" for number in range(60)}
+        fields["PLIST:Key57"] = "sample{in_field_57}"
+        findings = check_with(answer(fields), b"bplist00" + make_samples.noise(64), "settings.plist")
+        self.assertEqual(len([note for note in notes(findings) if note.startswith("PLIST ")]), 50)
+        self.assertEqual(notes(findings)[-1], "10 more fields not listed (at most 50 are), but searched for flags "
+                                              "all the same")
+        self.assertEqual(flags(findings), [("sample{in_field_57}", "PLIST Key57", "exiftool")])
+
+
+class TextFiles(unittest.TestCase):
+    """In a text file every field is a piece of the text, which the other checks read whole."""
+
+    JSON = b'{"title": "notes", "hint": "\\u0073ample{json_escaped}"}'
+
+    def test_the_fields_are_searched_not_listed(self):
+        # exiftool has undone the JSON's own escaping, so its text holds the flag the bytes don't
+        findings = check_with(answer({"JSON:Title": "notes", "JSON:Hint": "sample{json_escaped}"}), self.JSON, "notes.json")
+        self.assertEqual(notes(findings), [])
+        self.assertEqual(flags(findings), [("sample{json_escaped}", "JSON Hint", "exiftool")])
+        self.assertEqual(the_step(findings), "ExifTool: flag found (see below)")
+
+    def test_without_a_flag_the_step_says_why_nothing_is_listed(self):
+        fields = {"SVG:Xmlns": "http://www.w3.org/2000/svg", "SVG:Title": "A drawing"}
+        findings = check_with(answer(fields), b'<svg xmlns="http://www.w3.org/2000/svg"><title>A drawing</title></svg>',
+                              "drawing.svg")
+        self.assertEqual(findings, [Finding(Kind.STEP, "ExifTool: nothing to list: its 2 fields are part of the text, "
+                                                       "which the other checks read (searched for flags)",
+                                            check="exiftool")])
+
+    def test_the_fields_are_not_decoded_again(self):
+        encoded = make_samples.b64(b"sample{base64_in_a_json_value}")
+        findings = check_with(answer({"JSON:Hint": encoded}), b'{"hint": "%s"}' % encoded.encode(), "notes.json")
+        self.assertEqual(findings, [Finding(Kind.STEP, "ExifTool: nothing to list: its one field is part of the text, "
+                                                       "which the other checks read (searched for flags)",
+                                            check="exiftool")],
+                         "the decode check reads the whole text, this value included")
+
+    def test_its_complaints_about_untidy_html_are_left_out(self):
+        findings = check_with(answer({"ExifTool:Warning": "Invalid HTML data"}), b"<html><p>hi", "page.html")
+        self.assertEqual(notes(findings), [])
+        self.assertEqual(the_step(findings), "ExifTool: no metadata")
 
 
 class Problems(unittest.TestCase):
@@ -206,6 +271,12 @@ class HowItRuns(unittest.TestCase):
         findings = check_with(Result("exiftool", ran=True, timed_out=True))
         self.assertEqual(the_step(findings), "ExifTool: stopped after 120 seconds (see below)")
 
+    def test_couldnt_be_started(self):
+        findings = check_with(Result("exiftool", ran=True, output="could not start it: [WinError 2] not found"))
+        self.assertEqual(the_step(findings), "ExifTool: skipped: exiftool couldn't be started (see below)")
+        self.assertEqual([f.message for f in findings if f.kind is Kind.WARNING],
+                         ["exiftool couldn't be started: could not start it: [WinError 2] not found"])
+
 
 class FieldFromNote(unittest.TestCase):
     """How the passphrase_clues check tells exiftool's fields from its other notes."""
@@ -255,7 +326,8 @@ class RealExiftool(unittest.TestCase):
         _, out, _ = run(PREFIX, sample("iptc_caption.jpg"))
         block = blocks(out)["iptc_caption.jpg"]
         self.assertIn("IPTC Caption-Abstract: sample{in_the_iptc_caption}", block)
-        self.assertIn("ExifTool: flag found (see below)", block)
+        # the caption is plain text, so the flag search found the flag first: exiftool adds the field
+        self.assertIn("ExifTool: 1 field the other checks don't read (see below)", block)
 
     def test_a_pdf_author_stored_as_utf16_hex_gives_its_flag(self):
         _, out, _ = run(PREFIX, sample("pdf_author.pdf"))
@@ -267,6 +339,13 @@ class RealExiftool(unittest.TestCase):
     def test_text_has_no_metadata(self):
         _, out, _ = run(PREFIX, sample("plain_flag.txt"))
         self.assertIn("ExifTool: no metadata", blocks(out)["plain_flag.txt"])
+
+    def test_html_escaping_is_undone_and_nothing_is_listed(self):
+        _, out, _ = run(PREFIX, sample("html_entity.html"))
+        block = blocks(out)["html_entity.html"]
+        self.assertIn("[+] sample{html_entity_in_the_description}", block)
+        self.assertIn("found in: HTML Description, via exiftool", block)
+        self.assertNotIn("HTML Title", block, "a text file's fields are pieces of the text")
 
     def test_the_advice_to_run_it_by_hand_is_dropped_once_it_ran(self):
         _, out, _ = run(PREFIX, sample("whole.jpg"))

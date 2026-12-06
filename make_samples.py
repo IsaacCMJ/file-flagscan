@@ -1130,8 +1130,9 @@ SAMPLES += [
 
 
 # Step 27: outside tools. exiftool reads metadata flagscan's own reader skips (an IPTC caption in
-# a JPEG, a PDF's document information); binwalk knows file signatures the hidden-files check
-# doesn't (a bzip2 stream). All three are made here in Python: no stored files.
+# a JPEG, a PDF's document information) and undoes a text's own escaping (HTML's &#...;); binwalk
+# knows file signatures the hidden-files check doesn't (a bzip2 stream, in the middle of other
+# data or stuck on after a gzip). All are made here in Python: no stored files.
 def iptc_segment(caption):
     """A JPEG APP13 segment the way Photoshop writes one: "Photoshop 3.0", then one image resource
     ("8BIM", number 0x0404, no name) holding IPTC data: the record version (dataset 2:00), then a
@@ -1164,6 +1165,13 @@ def pdf_text(text):
 
 
 BZIP2_NOTE = b"a note squeezed with bzip2: sample{bzip2_in_the_middle}\n"
+# An HTML page whose description starts its flag with "&#115;" (the letter s written as a character
+# reference), so the flag's prefix never appears in the file as plain text.
+HTML_ENTITY_PAGE = (b'<!DOCTYPE html>\n<html>\n<head>\n<title>Club notes</title>\n'
+                    b'<meta name="description" content="&#115;ample{html_entity_in_the_description}">\n'
+                    b'</head>\n<body><p>Nothing to see here.</p></body>\n</html>\n')
+GZIP_COVER = gzip.compress(b"a cover note: nothing to see here\n", mtime=0)
+BZIP2_AFTER_NOTE = b"a note stuck on after the gzip: sample{bzip2_after_the_gzip}\n"
 
 SAMPLES += [
     Sample("iptc_caption.jpg", with_segment(jpeg_bytes(), iptc_segment(b"sample{in_the_iptc_caption}")),
@@ -1177,6 +1185,14 @@ SAMPLES += [
     Sample("bzip2_inside.dat", unreadable(400) + bz2.compress(BZIP2_NOTE * 3) + unreadable(200), "unknown data", [],
            "a bzip2 stream in the middle of other data: hidden-files doesn't know the bzip2 signature, binwalk does",
            inside={"bzip2_inside_binwalk_0x190": ["sample{bzip2_in_the_middle}"]}, needs="binwalk"),
+    Sample("html_entity.html", HTML_ENTITY_PAGE, "text", ["sample{html_entity_in_the_description}"],
+           "a flag in an HTML page's description, its first letter written as &#115;: exiftool undoes the escaping",
+           how="exiftool", needs="exiftool"),
+    Sample("bzip2_after_gzip.gz", GZIP_COVER + bz2.compress(BZIP2_AFTER_NOTE), "gzip archive", [],
+           "a bzip2 stream stuck on after a gzip stream: the archives check unpacks only the gzip, binwalk finds "
+           "the rest (where the gzip ends is worked out, so the bzip2 doesn't count as inside it)",
+           inside={f"bzip2_after_gzip_binwalk_0x{len(GZIP_COVER):x}": ["sample{bzip2_after_the_gzip}"]},
+           needs="binwalk"),
 ]
 
 
