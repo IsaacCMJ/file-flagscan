@@ -4,7 +4,9 @@ It lists the short texts the scan has already found in a picture, as passphrases
 check can try. It reads what earlier checks reported (the scan hands it that in context.found)
 and never parses the file itself, so these tests feed it findings rather than bytes.
 """
+import tempfile
 import unittest
+from pathlib import Path
 
 import make_samples
 from tests.helpers import INSTALLED, blocks, run, sample
@@ -71,6 +73,16 @@ class Gathering(unittest.TestCase):
         self.assertEqual(clues(run_on([note("the red bits start with text: butterfly", check="pixel_bits")])),
                          [("butterfly", "the pixel bits")])
 
+    def test_a_field_exiftool_listed(self):
+        # Step 27: exiftool's short values count too, named by the field they came from
+        self.assertEqual(clues(run_on([note("IPTC Caption-Abstract: old pier", check="exiftool")])),
+                         [("old pier", "IPTC Caption-Abstract")])
+
+    def test_exiftool_fields_a_person_writes_come_first(self):
+        found = [note("Photoshop IPTCDigest: 6538cc95", check="exiftool"),
+                 note("PDF Author: moonlight", check="exiftool")]
+        self.assertEqual(values(run_on(found)), ["moonlight", "6538cc95"])
+
 
 class NotClues(unittest.TestCase):
     """Notes that carry no passphrase text, and texts too long to be one, are left out."""
@@ -82,6 +94,11 @@ class NotClues(unittest.TestCase):
         found = [note("EXIF: 5 fields, little-endian; camera Acme", check="metadata"),
                  note("XMP: 3 fields", check="metadata"),
                  note("GPS position: 51.5 N, 0.1 W", check="metadata")]
+        self.assertEqual(clues(run_on(found)), [])
+
+    def test_exiftools_warnings_are_not_clues(self):
+        found = [note("exiftool's warning: Invalid xref table", check="exiftool"),
+                 note("exiftool couldn't read the file: File format error", check="exiftool")]
         self.assertEqual(clues(run_on(found)), [])
 
     def test_a_field_that_could_not_be_shown_is_skipped(self):
@@ -207,6 +224,19 @@ class WithSteghide(unittest.TestCase):
         self.assertIn('came out with "old pier", a clue from the comment', report["steghide_clue_comment.jpg"])
         self.assertEqual(self.flags_in(report["steghide_clue_comment.steghide.flag.txt"]),
                          ["sample{typed_on_the_command_line}"])
+
+    @unittest.skipUnless(INSTALLED["exiftool"], "needs exiftool installed (here or in WSL)")
+    def test_a_clue_only_exiftool_reads_opens_the_file(self):
+        # Step 27: the passphrase sits in an IPTC caption, which only exiftool reads
+        picture = make_samples.with_segment(make_samples.stored("steghide_passphrase.jpg"),
+                                            make_samples.iptc_segment(b"old pier"))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "steghide_clue_iptc.jpg"
+            path.write_bytes(picture)
+            _, out, _ = run(PREFIX, path)
+        report = blocks(out)
+        self.assertIn('came out with "old pier", a clue from IPTC Caption-Abstract', report["steghide_clue_iptc.jpg"])
+        self.assertEqual(self.flags_in(report["steghide_clue_iptc.steghide.flag.txt"]), [make_samples.CLUE_FLAG])
 
     def test_a_metadata_clue_opens_the_file(self):
         _, out, _ = run(PREFIX, sample("steghide_clue_artist.jpg"))

@@ -29,13 +29,16 @@ GENERAL_ADVICE = "Try steghide with an empty passphrase"
 class FakeSteghide:
     """Stands in for tools.run: a steghide that holds HIDDEN under `passphrase`, with the stored
     name `stored_name` (None: no name stored). Or, with `answer`, gives that Result to everything.
-    It remembers every command it was given."""
+    It remembers every command it was given. Any other outside program (exiftool and binwalk, which
+    run on every file since Step 27) looks missing, so a whole scan stays about steghide."""
 
     def __init__(self, passphrase="", stored_name="note.txt", answer=None):
         self.passphrase, self.stored_name, self.answer = passphrase, stored_name, answer
         self.commands = []
 
     def __call__(self, name, args, files=None, seconds=tools.DEFAULT_SECONDS):
+        if name != "steghide":
+            return Result(name)   # not installed: its check says "skipped"
         self.commands.append(args)
         if self.answer is not None:
             return self.answer
@@ -195,7 +198,10 @@ class NothingCameOut(unittest.TestCase):
     def test_its_own_advice_replaces_the_general_one(self):
         out = scan_with(FakeSteghide(passphrase="secret"), sample("whole.jpg"))
         self.assertNotIn(GENERAL_ADVICE, out)
-        self.assertIn("1. If the challenge gives a passphrase anywhere, try it:", out, "specific advice comes first")
+        # A numbered action, but not the first here: exiftool and binwalk look missing in this test,
+        # so their checks keep the advice to run them by hand as their own, and it comes first
+        # because they run before steghide (see _own_advice in toolkit/checks/exiftool.py)
+        self.assertRegex(out, r"\d\. If the challenge gives a passphrase anywhere, try it:")
 
 
 class Clues(unittest.TestCase):

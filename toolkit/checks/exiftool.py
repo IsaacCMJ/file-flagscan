@@ -1,0 +1,234 @@
+"""Check: the metadata the other checks don't read, read by exiftool (Step 27).
+
+What exiftool is
+----------------
+exiftool (by Phil Harvey) reads the metadata of hundreds of file types: pictures, PDFs, sound,
+video, Office documents and programs. flagscan has its own small reader for EXIF and XMP in
+JPEG and PNG pictures (the metadata check, Step 24), which needs nothing installed. exiftool
+reaches the rest: IPTC captions and Photoshop data in a JPEG, a camera maker's own notes, a PDF's
+author and title, the tags of a sound file, the header fields of a program.
+
+"Both run; the tool fills the gaps" (Isaac's choice)
+----------------------------------------------------
+exiftool's answer is sorted into three piles:
+  * Left out. The System group describes the temporary copy exiftool was handed, not your file:
+    its name is in.bin and its dates are today's, so showing them would plant false clues. The
+    File group says what kind of file it is (its type, size, byte order), except its Comment
+    field, where exiftool keeps a GIF's comment. Composite fields are worked out from the others,
+    and the ExifTool group names exiftool's own version. Also left out: what another flagscan
+    check already shows for this file type (EXIF and XMP in a JPEG or PNG, a PNG's chunks, a
+    JPEG's comment, JFIF and MPF segments, a zip's member headers and comment), which would only
+    appear twice. Numbers (an exposure time, a page count) and raw bytes hold no text, and a date
+    of all zeros is no date.
+  * Searched, not listed. The colour profile (the ICC groups), which every camera and editor
+    copies in, the same in thousands of pictures, and version fields ("GIFVersion: 89a"), which
+    only say which edition of the format the file follows.
+  * Listed. Every other field that holds text, by group and name ("IPTC Caption-Abstract: ..."),
+    run through the flag search and the decoders (dates are listed but not decoded: decoding the
+    digits only invents nonsense).
+exiftool's warnings and errors ("Invalid xref table") are listed too, as they say a file is
+damaged or was edited by hand, except in JPEG, PNG and zip files, whose structure flagscan's own
+checks walk and report on.
+
+exiftool runs through the tool adapter (toolkit/tools.py), here or inside WSL, on every file in
+every scan (Isaac's choice): about a third of a second each from Windows. The copy is always
+called in.bin, so exiftool goes by the bytes alone: named in.pcap, a good network capture got
+"File format error", because the name made exiftool expect a format it then couldn't find.
+"""
+import json
+import re
+
+from .. import tools
+from ..decoding import DEFAULT_PIECES, first_pieces
+from ..filetype import identify
+from ..model import Finding, Kind
+from . import check, step
+from .decode import decode_findings
+from .flag_search import flag_pattern
+
+COPY = "in.bin"
+# -j: the answer as JSON. -G1: each field named with its group ("IPTC:Caption-Abstract").
+# -n: values as stored, not prettied up (an exposure stays 0.008, not "1/125"). -a: keep a field
+# that appears twice. -u: include fields exiftool has no name for. -q: no "1 image files read".
+ARGUMENTS = ["-j", "-G1", "-n", "-a", "-u", "-q", COPY]
+
+NEVER = {"System", "Composite", "ExifTool"}   # groups never shown (and File, all but its Comment)
+EXIF = r"(IFD\d|ExifIFD|GPS|InteropIFD|SubIFD\d*|GlobParamIFD):"   # what the metadata check reads
+XMP = r"XMP(-[^:]*)?:"
+# What another flagscan check already shows, by file type, as "Group:Name" patterns.
+SHOWN_ELSEWHERE = {
+    "jpg": re.compile(rf"{EXIF}|{XMP}|(JFIF|JFXX|MPF\d*|MPImage\d*):|File:Comment$"),   # metadata, jpeg_segments, hidden_files
+    "png": re.compile(rf"{EXIF}|{XMP}|PNG(-[^:]*)?:"),                                  # metadata, png_chunks
+    "zip": re.compile(r"ZIP:|File:Comment$"),                                           # archives
+}
+WALKED = {"jpg", "png", "zip"}   # file types whose structure flagscan's checks walk, reporting any problem
+COLOUR_PROFILE = re.compile(r"ICC(_Profile|-.*)?$")
+VERSION = re.compile(r".*Version$")
+DATE = re.compile(r"\d{4}:\d\d:\d\d( \d\d:\d\d(:\d\d(\.\d+)?)?([+-]\d\d:\d\d|Z)?)?")   # exiftool's way of writing a date
+BINARY = re.compile(r"\(Binary data \d+ bytes")   # what exiftool shows for raw bytes (searched elsewhere: they are in the file)
+# exiftool's ways of saying there is nothing for it to read (the file-type check already says a file is empty)
+NOT_READ = {"Unknown file type", "Unsupported file type", "File is empty"}
+WARNING_PREFIX = "exiftool's warning: "
+# The advice in flagscan.toml that this check carries out (see ALREADY_DONE_BY in advisor.py).
+RUN_IT = re.compile(r":\s*exiftool\b")
+
+# How a listed field reads: its group, a space, its name, then the value ("IPTC Caption-Abstract: ...").
+# Neither part ever holds a space or an apostrophe, which tells a field apart from this check's
+# other notes ("exiftool's warning: ...", "readable: ...").
+FIELD_NOTE = re.compile(r"([A-Za-z][\w-]*) ([\w-]+): (.*)", re.DOTALL)
+
+
+def _line(text, limit=100):
+    """A value on one line: no line breaks, odd characters as dots, cut short if long."""
+    text = "".join(char if char.isprintable() else "." for char in " ".join(text.split()))
+    return text if len(text) <= limit else text[:limit] + "..."
+
+
+def _text(value):
+    """The text of a value, or None for one that holds no text: a number, a yes/no, raw bytes."""
+    if isinstance(value, list):
+        parts = [part for part in (_text(item) for item in value) if part is not None]
+        return ", ".join(parts) if parts else None
+    if isinstance(value, str) and value.strip() and not BINARY.match(value):
+        return value
+    return None
+
+
+def _answer(output):
+    """The fields from exiftool's JSON, as {"Group:Name": value}. exiftool prints a list holding one
+    object per file; anything printed after it (an error line) is ignored. None if there is no JSON."""
+    start = output.find("[")
+    if start == -1:
+        return None
+    try:
+        answer, _ = json.JSONDecoder().raw_decode(output, start)
+    except ValueError:
+        return None
+    return answer[0] if isinstance(answer, list) and answer and isinstance(answer[0], dict) else None
+
+
+def field_from_note(finding):
+    """(the field's label, its value) for a note this check listed, or None for any other finding.
+    The passphrase_clues check uses it to take short values as clues."""
+    if finding.check != "exiftool" or finding.kind is not Kind.NOTE:
+        return None
+    match = FIELD_NOTE.fullmatch(finding.message)
+    return (f"{match.group(1)} {match.group(2)}", match.group(3)) if match else None
+
+
+class _Budget:
+    """One decoding budget for every value: values are decoded in order until the pieces run out
+    ('pieces' under [limits], the same budget the metadata check gives one picture)."""
+
+    def __init__(self, context):
+        self.left = context.config.get("limits", {}).get("pieces", DEFAULT_PIECES)
+        self.values = self.decoded = 0
+
+    def decode(self, text, context, label):
+        self.values += 1
+        if self.left <= 0:
+            return []
+        self.decoded += 1
+        left = self.left
+        self.left -= len(first_pieces(text, left)[0])
+        return decode_findings(text, context, "exiftool", lambda _: label, limit=left)
+
+
+def sort_fields(fields, type_key):
+    """Sort exiftool's fields into piles: (listed, searched only, shown elsewhere). The first two
+    hold (label, text) pairs, such as ("IPTC Caption-Abstract", "..."); the last holds keys. Fields
+    with no text (numbers, raw bytes) and the groups never shown are in none of them."""
+    elsewhere = SHOWN_ELSEWHERE.get(type_key)
+    listed, searched, shown = [], [], []
+    for key, value in fields.items():
+        group, _, name = key.rpartition(":")
+        if not group or group in NEVER or (group == "File" and name != "Comment"):
+            continue
+        if elsewhere and elsewhere.match(key):
+            shown.append(key)
+            continue
+        text = _text(value)
+        if text is None or (DATE.fullmatch(text) and not text.strip("0: ")):
+            continue   # no text, or a date of all zeros (no date was ever set)
+        pile = searched if COLOUR_PROFILE.match(group) or VERSION.match(name) else listed
+        pile.append((f"{group} {name}", text))
+    return listed, searched, shown
+
+
+def _problems(fields, type_key):
+    """exiftool's errors and warnings as notes, for the file types flagscan doesn't walk itself."""
+    said = fields.get("ExifTool:Warning", [])
+    said = [str(item) for item in (said if isinstance(said, list) else [said])]
+    error = fields.get("ExifTool:Error")
+    unread = error in NOT_READ or any(warning in NOT_READ for warning in said)
+    if type_key in WALKED:
+        return [], unread
+    notes = []
+    if error and error not in NOT_READ:
+        notes.append(Finding(Kind.NOTE, f"exiftool couldn't read the file: {_line(str(error))}", check="exiftool"))
+    notes += [Finding(Kind.NOTE, f"{WARNING_PREFIX}{_line(warning)}", check="exiftool")
+              for warning in said if warning not in NOT_READ]
+    return notes, unread
+
+
+def _own_advice(target, context, type_key):
+    """When exiftool can't run, the advice to run it by hand stays, given as this check's own: the
+    advisor drops the general line once this check has run (see ALREADY_DONE_BY in advisor.py)."""
+    lines = context.config.get("next_actions", {}).get(type_key, [])
+    return [Finding(Kind.NEXT, line.replace("{file}", target.name), check="exiftool")
+            for line in lines if RUN_IT.search(line)]
+
+
+@check("exiftool", about="Metadata the other checks don't read (IPTC, maker notes, PDF, sound and program fields), "
+       "read by exiftool", needs=("exiftool",), title="ExifTool")
+def exiftool(target, context):
+    type_key, _ = identify(target.data)
+    seconds = tools.seconds_from(context)
+    result = tools.run("exiftool", ARGUMENTS, {COPY: target.data}, seconds)
+    if not result.ran:
+        return ([step("exiftool", "skipped: exiftool isn't installed"), tools.skipped("exiftool", "exiftool")]
+                + _own_advice(target, context, type_key))
+    if result.timed_out:
+        return [step("exiftool", f"stopped after {seconds} seconds (see below)"),
+                tools.stopped("exiftool", "exiftool", seconds)]
+    fields = _answer(result.output)
+    if fields is None:   # it couldn't be started, or said something that isn't JSON
+        said = result.output.strip().splitlines()[-1] if result.output.strip() else "no answer"
+        return [step("exiftool", "couldn't read its answer (see below)"),
+                Finding(Kind.WARNING, f"exiftool gave no answer flagscan can read: {_line(said)}", check="exiftool")]
+
+    findings, unread = _problems(fields, type_key)
+    listed, searched, shown = sort_fields(fields, type_key)
+    pattern, budget = flag_pattern(context.prefix), _Budget(context)
+    for label, text in listed:
+        findings.append(Finding(Kind.NOTE, f"{label}: {_line(text)}", check="exiftool"))
+    for label, text in listed + searched:
+        data = text.encode("utf-8")
+        # exiftool has already undone the file's own encoding (UTF-16, a PDF's hex or compressed
+        # objects), so the flag search runs on its text too: the raw-bytes search may not see it
+        for match in pattern.finditer(data):
+            findings.append(Finding(Kind.FLAG, match.group().decode("ascii"), check="exiftool", where=label,
+                                    how="exiftool"))
+        if not DATE.fullmatch(text):
+            findings += budget.decode(data, context, label)
+
+    flags = sum(1 for finding in findings if finding.kind is Kind.FLAG)
+    if flags:
+        outcome = "flag found" if flags == 1 else f"{flags} flags found"
+    elif listed:
+        outcome = f"{len(listed)} field{'s' if len(listed) != 1 else ''} the other checks don't read"
+    elif unread:
+        outcome = "nothing: exiftool doesn't read this kind of file"
+    elif searched:
+        outcome = "nothing to list (only colour-profile and version fields, searched for flags)"
+    elif shown:
+        outcome = "nothing the other checks don't show"
+    else:
+        outcome = "no metadata"
+    if findings:
+        outcome += " (see below)"
+    steps = [step("exiftool", outcome)]
+    if budget.decoded < budget.values:
+        steps.append(step("exiftool", f"decoded {budget.decoded:,} of {budget.values:,} values "
+                                      "('pieces' under [limits] in flagscan.toml)"))
+    return steps + findings

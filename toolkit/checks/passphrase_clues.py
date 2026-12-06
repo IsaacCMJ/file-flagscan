@@ -26,6 +26,7 @@ import re
 
 from ..model import Finding, Kind
 from . import check, step
+from .exiftool import field_from_note
 
 NOTE_PREFIX = "possible passphrase: "   # how each clue is written; the steghide check reads it back
 DEFAULT_CLUES = 20                       # the most clues listed (and tried) per picture; [limits] clues
@@ -45,6 +46,11 @@ LABEL = re.compile(r'\b(passphrase|password|pass|key|secret)\b'
 PEOPLE_EXIF = {"ImageDescription", "Artist", "Copyright", "UserComment", "DocumentName",
                "CameraOwnerName", "XPTitle", "XPComment", "XPAuthor", "XPKeywords", "XPSubject"}
 PEOPLE_XMP = ("dc:", "photoshop:Headline", "photoshop:LayerText")
+# The same for the fields exiftool lists (Step 27), by the field's name after its group: an IPTC
+# caption or keywords, a PDF's author, a sound file's comment, a maker note's owner name.
+PEOPLE_FIELDS = {"Caption-Abstract", "By-line", "Headline", "Keywords", "ObjectName", "CopyrightNotice",
+                 "Writer-Editor", "SpecialInstructions", "Credit", "Source", "Author", "Title", "Subject",
+                 "Comment", "Description", "Artist", "Copyright", "OwnerName", "Creator"}
 
 
 def _trim(text):
@@ -68,9 +74,14 @@ def _source(finding):
     Rank 1 is a place a person usually writes (a comment, a title); rank 2 is everywhere else.
     None for a note that carries no such text (a field count, a GPS position, a "couldn't be read" line)."""
     # Only the notes that an earlier check can leave on a JPEG, BMP or WAV (the files this check runs
-    # on) are handled: a JPEG comment, a readable or keyword string, EXIF/XMP fields, and the text at
-    # the start of a BMP's pixel bits. A PNG text chunk and a zip comment can seed a passphrase too,
-    # but only under the wider "between files" reach (in the Backlog), so they are left for then.
+    # on) are handled: a JPEG comment, a readable or keyword string, EXIF/XMP fields, the fields
+    # exiftool lists (since Step 27), and the text at the start of a BMP's pixel bits. A PNG text
+    # chunk and a zip comment can seed a passphrase too, but only under the wider "between files"
+    # reach (in the Backlog), so they are left for then.
+    field = field_from_note(finding)   # a field exiftool listed (Step 27): "IPTC Caption-Abstract: ..."
+    if field:
+        label, value = field
+        return value, label, 1 if label.split(" ", 1)[1] in PEOPLE_FIELDS else 2
     message = finding.message
     if message.startswith("comment: "):
         return message[len("comment: "):], "the comment", 1

@@ -17,18 +17,21 @@ try:
 except ImportError:
     HAS_PILLOW = False
 
-INSTALLED = {"Pillow": HAS_PILLOW, "steghide": tools.locate_all().get("steghide") is not None}
+INSTALLED = {"Pillow": HAS_PILLOW, **{name: tools.locate_all().get(name) is not None
+                                    for name in ("steghide", "exiftool", "binwalk")}}
+REMEMBERED = ("steghide", "exiftool", "binwalk")   # the tools whose answers the tests remember
 
 
 def _remembering(run):
-    """tools.run, except that a steghide run made before with the same arguments and the same file
-    contents gives its answer again without starting steghide. The suite scans the same samples
-    many times (295 steghide runs, only 43 of them different), and from Windows each start costs
-    about half a second. Every different run still reaches the real steghide once."""
+    """tools.run, except that a run of steghide, exiftool or binwalk made before with the same
+    arguments and the same file contents gives its answer again without starting the program. The
+    suite scans the same samples many times (295 steghide runs, only 43 of them different), and
+    from Windows each start costs a third of a second (exiftool) to a second and a half (binwalk).
+    Every different run still reaches the real program once."""
     answers = {}
 
     def remembered(name, args, files=None, seconds=tools.DEFAULT_SECONDS):
-        if name != "steghide":
+        if name not in REMEMBERED:
             return run(name, args, files, seconds)
         key = (tools.locate_all().get(name), tuple(args),   # where it is: a test may make it look missing
                tuple(sorted((file_name, hashlib.sha1(data).digest()) for file_name, data in (files or {}).items())))

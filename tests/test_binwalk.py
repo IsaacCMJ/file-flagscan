@@ -1,0 +1,249 @@
+"""Tests for Step 27: the binwalk check, which reports the files inside a file that the
+hidden-files check doesn't know, and cuts out the ones flagscan can open.
+
+Most tests stand in a fake binwalk that prints a table the way the real one does, so they give
+the same answer on any machine. RealBinwalk runs the real program and is skipped where it isn't
+installed.
+"""
+import bz2
+import unittest
+import zlib
+from unittest import mock
+
+import make_samples
+from tests.helpers import INSTALLED, blocks, run, sample
+from tests.test_tools import fake_tools
+from toolkit import checks, tools
+from toolkit.checks.binwalk import read_table
+from toolkit.config import load_config
+from toolkit.model import Context, Finding, Kind, Target
+from toolkit.tools import Result
+
+PREFIX = make_samples.PREFIX
+CHECK = checks.load_checks()["binwalk"]
+HEAD = "\nDECIMAL       HEXADECIMAL     DESCRIPTION\n" + "-" * 80 + "\n"
+BZIP2 = bz2.compress(b"a note squeezed with bzip2\n")
+PNG = make_samples.png_bytes()
+
+
+def table(*rows):
+    """What binwalk prints for one file: its table, one row per (offset, description)."""
+    return Result("binwalk", ran=True, code=0,
+                  output=HEAD + "".join(f"{offset:<14}0x{offset:<14X}{what}\n" for offset, what in rows) + "\n")
+
+
+class Fake:
+    """Stands in for tools.run: gives `result` and remembers how often it was asked."""
+
+    def __init__(self, result):
+        self.result, self.calls = result, 0
+
+    def __call__(self, name, args, files=None, seconds=tools.DEFAULT_SECONDS):
+        self.calls += 1
+        return self.result
+
+
+def check_with(result, data, name="blob.dat", found=(), limit=None, skip=()):
+    """Run the binwalk check alone on one target, with a fake binwalk giving `result`. `found` are
+    findings the scan reports on this same target (hidden-files' finds, which binwalk skips)."""
+    target = Target(name, data, skip_checks=tuple(skip))
+    settings = load_config()
+    if limit is not None:
+        settings = {**settings, "limits": {**settings["limits"], "hidden": limit}}
+    with mock.patch.object(tools, "run", Fake(result)):
+        return CHECK.run(target, Context(PREFIX, settings, (), tuple((target, finding) for finding in found)))
+
+
+def hidden_find(offset):
+    """A find of the hidden-files check at this offset, as it reports one."""
+    return Finding(Kind.WARNING, "ZIP archive found inside", check="hidden_files", where=f"offset 0x{offset:x}")
+
+
+def notes(findings):
+    return [finding.message for finding in findings if finding.kind is Kind.NOTE]
+
+
+def cut_out(findings):
+    return [finding.data for finding in findings if finding.kind is Kind.DATA]
+
+
+def the_step(findings):
+    return next(finding.message for finding in findings if finding.kind is Kind.STEP)
+
+
+class ReadingTheTable(unittest.TestCase):
+    def test_rows_as_binwalk_prints_them(self):
+        output = HEAD + ("0             0x0             PNG image, 16 x 16, 8-bit/color RGB, non-interlaced\n"
+                         "41            0x29            Zlib compressed data, default compression\n\n")
+        self.assertEqual(read_table(output), [(0, "PNG image, 16 x 16, 8-bit/color RGB, non-interlaced"),
+                                              (41, "Zlib compressed data, default compression")])
+
+    def test_nothing_found(self):
+        findings = check_with(table(), make_samples.noise(64))
+        self.assertEqual(findings, [Finding(Kind.STEP, "Binwalk: nothing found", check="binwalk")])
+
+
+class AlreadyKnown(unittest.TestCase):
+    """Finds the scan already knows about are left out."""
+
+    def test_the_file_itself(self):
+        findings = check_with(table((0, "PNG image, 16 x 16")), PNG, "picture.png")
+        self.assertEqual(the_step(findings), "Binwalk: nothing new in its only find")
+        self.assertEqual(notes(findings), [])
+
+    def test_at_the_start_of_data_flagscan_cant_name_binwalk_says_what_it_is(self):
+        data = b"hsqs" + make_samples.noise(200)
+        findings = check_with(table((0, "Squashfs filesystem, little endian, version 4.0")), data, "disk.img")
+        self.assertEqual(notes(findings), ["binwalk: Squashfs filesystem, little endian, version 4.0 (at 0x0)"])
+        self.assertEqual(cut_out(findings), [], "the whole file is already being scanned")
+
+    def test_where_hidden_files_already_found_something(self):
+        data = make_samples.unreadable(16) + make_samples.zip_bytes({"a.txt": b"hello"})
+        end_record = data.rfind(b"PK\x05\x06")
+        findings = check_with(table((16, "Zip archive data, name: a.txt"), (end_record, "End of Zip archive")),
+                              data, found=[hidden_find(16)])
+        self.assertEqual(the_step(findings), "Binwalk: nothing new in its 2 finds",
+                         "the zip hidden-files found, and the end record that belongs to that zip")
+
+    def test_a_pngs_own_compressed_pixels_but_not_compressed_data_after_its_end(self):
+        data = PNG + zlib.compress(b"a note squeezed after the picture")
+        findings = check_with(table((0, "PNG image"), (0x29, "Zlib compressed data, default compression"),
+                                    (len(PNG), "Zlib compressed data, default compression")), data, "x.png")
+        self.assertEqual(notes(findings), [f"binwalk: Zlib compressed data, default compression (at 0x{len(PNG):x})"])
+        self.assertEqual(cut_out(findings), [], "flagscan can't open a bare zlib stream, so it is only noted")
+
+    def test_a_jpegs_exif_and_a_pdfs_compressed_pages(self):
+        jpeg = make_samples.jpeg_with_exif(make_samples.exif_bytes([(0x013B, 2, "Kt5")]))
+        findings = check_with(table((0, "JPEG image data, EXIF standard"), (12, "TIFF image data, little-endian")),
+                              jpeg, "photo.jpg")
+        self.assertEqual(notes(findings), [])
+        pdf = make_samples.pdf_bytes()
+        findings = check_with(table((0, "PDF document, version: 1.4"), (40, "Zlib compressed data, best compression")),
+                              pdf, "paper.pdf")
+        self.assertEqual(notes(findings), [])
+
+    def test_inside_an_archive_flagscan_opens_everything_is_left_to_the_archives_check(self):
+        tar = make_samples.tar_bytes({"picture.png": PNG})
+        findings = check_with(table((0, "POSIX tar archive"), (512, "PNG image, 16 x 16")), tar, "pack.tar")
+        self.assertEqual(notes(findings), [])
+        zipped = make_samples.zip_bytes({"a.txt": b"a", "b.txt": b"b"})
+        second = zipped.find(b"PK\x03\x04", 4)
+        findings = check_with(table((0, "Zip archive data, name: a.txt"), (second, "Zip archive data, name: b.txt"),
+                                    (zipped.rfind(b"PK\x05\x06"), "End of Zip archive")), zipped, "bundle.zip")
+        self.assertEqual(notes(findings), [])
+
+    def test_text_and_tables_of_numbers_are_not_files(self):
+        data = make_samples.noise(400)
+        findings = check_with(table((10, 'Copyright string: "copyright/ordfeminine"'), (90, "Unix path: /usr/lib/x"),
+                                    (200, "SHA256 hash constants, little endian"),
+                                    (300, "Base64 standard index table")), data)
+        self.assertEqual(the_step(findings), "Binwalk: nothing new in its 4 finds")
+
+    def test_in_a_program_only_what_flagscan_can_open(self):
+        # machine code matches binwalk's short firmware signatures by chance
+        program = b"\x7fELF" + make_samples.unreadable(596) + BZIP2 + make_samples.unreadable(100)
+        findings = check_with(table((0, "ELF, 64-bit LSB shared object"), (300, "ESP Image (ESP32): segment count: 9"),
+                                    (600, "bzip2 compressed data, block size = 900k")), program, "program.elf")
+        self.assertEqual(notes(findings), ["binwalk: bzip2 compressed data, block size = 900k (at 0x258)"])
+
+
+class NewFinds(unittest.TestCase):
+    def test_a_find_flagscan_can_open_is_noted_and_cut_out(self):
+        data = make_samples.unreadable(400) + BZIP2 + make_samples.unreadable(50)
+        findings = check_with(table((400, "bzip2 compressed data, block size = 900k")), data, "bzip2_inside.dat")
+        self.assertEqual(the_step(findings), "Binwalk: 1 find hidden files didn't make (see below)")
+        self.assertEqual(notes(findings), ["binwalk: bzip2 compressed data, block size = 900k (at 0x190)"])
+        [piece] = cut_out(findings)
+        self.assertEqual(piece.name, "bzip2_inside_binwalk_0x190.bz2")
+        self.assertEqual(piece.data, data[400:], "from where it starts to the end of the file")
+        self.assertEqual(piece.skip_checks, ("hidden_files", "binwalk"), "its bytes were all searched already")
+        self.assertIn("binwalk at offset 0x190", piece.origin)
+        self.assertIn("cut out: bzip2_inside_binwalk_0x190.bz2",
+                      [finding.message for finding in findings if finding.kind is Kind.DATA])
+
+    def test_a_find_flagscan_cant_open_is_only_noted(self):
+        data = make_samples.unreadable(300) + b"\x5d\x00\x00\x80\x00" + make_samples.unreadable(50)
+        findings = check_with(table((300, "LZMA compressed data, properties: 0x5D")), data)
+        self.assertEqual(notes(findings), ["binwalk: LZMA compressed data, properties: 0x5D (at 0x12c)"])
+        self.assertEqual(cut_out(findings), [])
+
+    def test_at_most_the_limit_are_followed(self):
+        data = make_samples.noise(4000)
+        rows = [(100 + 10 * number, f"LZMA compressed data, number {number}") for number in range(25)]
+        findings = check_with(table(*rows), data, limit=20)
+        self.assertEqual(the_step(findings), "Binwalk: 25 finds hidden files didn't make (see below)")
+        self.assertEqual(len([note for note in notes(findings) if note.startswith("binwalk: ")]), 20)
+        self.assertEqual(notes(findings)[-1], "5 more binwalk finds were not followed (the limit is 20: 'hidden' "
+                                              "under [limits] in flagscan.toml)")
+
+
+class HowItRuns(unittest.TestCase):
+    def test_a_piece_cut_out_of_a_file_already_searched_isnt_searched_again(self):
+        fake = Fake(table((0, "PNG image")))
+        with mock.patch.object(tools, "run", fake):
+            findings = CHECK.run(Target("x_0x10.png", PNG, skip_checks=("hidden_files",)), Context(PREFIX, load_config()))
+        self.assertEqual(the_step(findings), "Binwalk: skipped: already done on the file this came from")
+        self.assertEqual(fake.calls, 0)
+
+    def test_missing_says_skipped_and_keeps_the_advice_to_run_it_by_hand(self):
+        findings = check_with(Result("binwalk"), PNG, "picture.png")
+        self.assertEqual(the_step(findings), "Binwalk: skipped: binwalk isn't installed")
+        self.assertIn("sudo apt install binwalk", notes(findings)[0])
+        self.assertEqual([f.message for f in findings if f.kind is Kind.NEXT],
+                         ["Look for files hidden inside: binwalk picture.png"])
+
+    def test_stopped_at_the_time_limit(self):
+        findings = check_with(Result("binwalk", ran=True, timed_out=True), PNG)
+        self.assertEqual(the_step(findings), "Binwalk: stopped after 120 seconds (see below)")
+
+    def test_a_failure_says_why(self):
+        findings = check_with(Result("binwalk", ran=True, code=1, output="Traceback...\nOSError: no space left\n"), PNG)
+        self.assertEqual(the_step(findings), "Binwalk: couldn't read the file (see below)")
+        self.assertEqual(notes(findings), ["binwalk couldn't read the file: OSError: no space left"])
+
+
+class WhereItRuns(unittest.TestCase):
+    def test_every_file_type(self):
+        self.assertEqual(CHECK.types, ())
+
+    def test_after_hidden_files_and_before_the_clues_in_both_profiles(self):
+        for profile in ("quick", "full"):
+            sequence = load_config()["sequence"]["default"][profile]
+            self.assertLess(sequence.index("hidden_files"), sequence.index("binwalk"), profile)
+            self.assertLess(sequence.index("archives"), sequence.index("binwalk"), profile)
+            self.assertLess(sequence.index("binwalk"), sequence.index("passphrase_clues"), profile)
+
+    def test_without_binwalk_a_scan_says_skipped_and_keeps_the_advice(self):
+        with mock.patch.object(tools, "locate_all", lambda: fake_tools()):
+            _, out, _ = run(PREFIX, sample("whole.png"))
+        block = blocks(out)["whole.png"]
+        self.assertIn("Binwalk: skipped: binwalk isn't installed", block)
+        self.assertIn("Look for files hidden inside: binwalk", block)
+
+    def test_the_advice_to_save_finds_with_binwalk_e_stays(self):
+        # the hidden-files check's "binwalk -e" saves what it found to disk, which this check doesn't do
+        _, out, _ = run(PREFIX, sample("zip_after_png.png"))
+        self.assertIn("To save what was found inside to disk: binwalk -e", out)
+
+
+@unittest.skipUnless(INSTALLED["binwalk"], "needs binwalk installed (here or in WSL)")
+class RealBinwalk(unittest.TestCase):
+    """The real program, here or inside WSL."""
+
+    def test_a_bzip2_stream_in_the_middle_gives_its_flag(self):
+        _, out, _ = run(PREFIX, sample("bzip2_inside.dat"))
+        report = blocks(out)
+        self.assertIn("binwalk: bzip2 compressed data, block size = 900k (at 0x190)", report["bzip2_inside.dat"])
+        self.assertIn("[+] sample{bzip2_in_the_middle}", report["bzip2_inside_binwalk_0x190"])
+
+    def test_a_png_with_a_zip_after_it_has_nothing_new(self):
+        _, out, _ = run(PREFIX, sample("zip_after_png.png"))
+        self.assertIn("Binwalk: nothing new in its 4 finds", blocks(out)["zip_after_png.png"])
+
+    def test_the_advice_to_run_it_by_hand_is_dropped_once_it_ran(self):
+        _, out, _ = run(PREFIX, sample("whole.png"))
+        self.assertNotIn("Look for files hidden inside: binwalk", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

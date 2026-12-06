@@ -343,7 +343,8 @@ class Advice(unittest.TestCase):
         block = block_of("whole.png")
         self.assertNotIn("pngcheck", block)
         self.assertIn("zsteg", block)
-        self.assertIn("binwalk", block)
+        # the binwalk line is the binwalk check's to drop (it ran) or keep (binwalk is missing) since
+        # Step 27: both are tested in tests/test_binwalk.py
 
 
 if __name__ == "__main__":

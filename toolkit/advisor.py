@@ -71,6 +71,8 @@ ALREADY_DONE_BY = {
     "archives": re.compile(r":\s*(unzip -l|tar -tf|tar -xf|gzip -dk|bzip2 -dk|xz -dk)\b"),
     "png_size": re.compile(r"size was probably edited"),
     "steghide": re.compile(r":\s*steghide extract\b"),
+    "exiftool": re.compile(r":\s*exiftool\b"),
+    "binwalk": re.compile(r":\s*binwalk\s+(?!-e\b)"),   # not "binwalk -e", which saves the finds to disk
 }
 
 

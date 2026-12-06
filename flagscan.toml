@@ -9,8 +9,10 @@
 [sequence.default]
 # A check that only suits some file types (--list shows which) is skipped for the others.
 # pixel_directions makes the wider pixel scan's readings in 7 more directions: 7 times the work, so full only.
-quick = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives", "passphrase_clues", "steghide"]
-full = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "pixel_directions", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives", "passphrase_clues", "steghide"]
+# exiftool and binwalk are outside programs (Step 27): they run on every file, which costs about
+# 2 seconds a file from Windows. Take them out of a list to scan faster without them.
+quick = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives", "exiftool", "binwalk", "passphrase_clues", "steghide"]
+full = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "pixel_directions", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives", "exiftool", "binwalk", "passphrase_clues", "steghide"]
 
 # What stops a scan from running forever.
 [limits]
@@ -24,7 +26,7 @@ unpack_mb = 50   # the largest single file an archive may unpack into memory, in
 pixel_values = 3000000   # the most colour values the pixel-bits checks read in each reading (hidden data starts at the first pixel)
 plane_pixels = 16000000  # the most pixels the bit-planes check draws (4,000 x 4,000); bigger pictures: the top rows
 tool_seconds = 120   # the longest one outside program (steghide, zsteg...) may run before it is stopped
-hidden = 20      # the most files found inside one file that are followed
+hidden = 20      # the most files found inside one file that are followed (by hidden files, and again by binwalk)
 strings = 500    # the most strings from one binary file that are run through the decoders (each takes 3 to 15 ms)
 clues = 20       # the most passphrase clues (short texts found in a picture) steghide tries, best-looking first
 

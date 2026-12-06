@@ -1129,6 +1129,57 @@ SAMPLES += [
 ]
 
 
+# Step 27: outside tools. exiftool reads metadata flagscan's own reader skips (an IPTC caption in
+# a JPEG, a PDF's document information); binwalk knows file signatures the hidden-files check
+# doesn't (a bzip2 stream). All three are made here in Python: no stored files.
+def iptc_segment(caption):
+    """A JPEG APP13 segment the way Photoshop writes one: "Photoshop 3.0", then one image resource
+    ("8BIM", number 0x0404, no name) holding IPTC data: the record version (dataset 2:00), then a
+    caption (dataset 2:120, which exiftool calls Caption-Abstract)."""
+    def dataset(number, value):
+        return b"\x1c\x02" + bytes([number]) + struct.pack(">H", len(value)) + value
+    iptc = dataset(0, b"\x00\x04") + dataset(120, caption)
+    resource = b"8BIM" + struct.pack(">H", 0x0404) + b"\x00\x00" + struct.pack(">I", len(iptc)) + iptc
+    return jpeg_segment(0xED, b"Photoshop 3.0\x00" + resource + b"\x00" * (len(iptc) % 2))   # padded to even
+
+
+def pdf_with_info(info):
+    """A small, valid PDF (a catalog and an empty page list) whose document information dictionary
+    is `info`, with a correct cross-reference table, so exiftool reads it without a warning."""
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [] /Count 0 >>", info]
+    data, offsets = b"%PDF-1.4\n", []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(data))
+        data += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+    table = len(data)
+    data += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    data += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    return data + b"trailer\n<< /Size %d /Root 1 0 R /Info 3 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, table)
+
+
+def pdf_text(text):
+    """A PDF text string the way many PDF writers store one: UTF-16 (big-endian, with the FE FF
+    mark) written out as hex. The flag's letters never appear in the file as plain bytes."""
+    return b"<FEFF" + text.encode("utf-16-be").hex().upper().encode() + b">"
+
+
+BZIP2_NOTE = b"a note squeezed with bzip2: sample{bzip2_in_the_middle}\n"
+
+SAMPLES += [
+    Sample("iptc_caption.jpg", with_segment(jpeg_bytes(), iptc_segment(b"sample{in_the_iptc_caption}")),
+           "JPEG image", ["sample{in_the_iptc_caption}"],
+           "a flag in the IPTC caption (Photoshop's APP13 segment), which flagscan's own metadata reader skips: "
+           "exiftool lists it (the flag itself is plain text, so the flag search finds it too)"),
+    Sample("pdf_author.pdf", pdf_with_info(b"<< /Title (Meeting notes) /Author " + pdf_text("sample{pdf_author_field}")
+                                           + b" >>"),
+           "PDF document", ["sample{pdf_author_field}"],
+           "a flag in a PDF's Author field, stored as UTF-16 in hex: only exiftool reads it", needs="exiftool"),
+    Sample("bzip2_inside.dat", unreadable(400) + bz2.compress(BZIP2_NOTE * 3) + unreadable(200), "unknown data", [],
+           "a bzip2 stream in the middle of other data: hidden-files doesn't know the bzip2 signature, binwalk does",
+           inside={"bzip2_inside_binwalk_0x190": ["sample{bzip2_in_the_middle}"]}, needs="binwalk"),
+]
+
+
 def build(folder=SAMPLES_DIR):
     """Write every sample into the folder and return the folder."""
     folder = Path(folder)
