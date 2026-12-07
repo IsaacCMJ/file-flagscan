@@ -6,7 +6,8 @@ Checks never start a program themselves. They ask this module, which:
      read real files while flagscan keeps everything in memory;
   3. runs the program inside that folder with a list of arguments, never through a shell, so a
      strange file name or passphrase can never turn into a command; and with a time limit;
-  4. collects what it printed and every new file it wrote in the folder;
+  4. collects what it printed and every new file it wrote in the folder, or in folders it made
+     there (tsk_recover keeps a disk image's folders);
   5. deletes the folder again, even after an error.
 A program that isn't installed gives a result saying so, and the check reports "skipped" with the
 install command. A missing, failing or hanging program never stops a scan.
@@ -34,11 +35,16 @@ TOOLS = [
     Tool("steghide", "hides and extracts files in JPEG, BMP, WAV and AU pictures and sounds (Step 26)",
          "sudo apt install steghide"),
     Tool("stegseek", "cracks steghide passphrases with a word list, very fast (Step 26)", "sudo apt install stegseek"),
-    Tool("zsteg", "tries many pixel-bit readings in PNG and BMP (Step 22)",
+    Tool("zsteg", "tries many pixel-bit readings in PNG and BMP (Step 27b)",
          "sudo apt install ruby, then: sudo gem install zsteg"),
-    Tool("pngcheck", "checks every chunk of a PNG (Step 27)", "sudo apt install pngcheck"),
+    Tool("pngcheck", "checks every chunk of a PNG (Step 27b)", "sudo apt install pngcheck"),
     Tool("exiftool", "reads the metadata of almost any file (Step 27)", "sudo apt install libimage-exiftool-perl"),
     Tool("binwalk", "finds and extracts files hidden inside files (Step 27)", "sudo apt install binwalk"),
+    Tool("mmls", "Sleuth Kit: lists the partitions of a disk image (Step 28)", "sudo apt install sleuthkit"),
+    Tool("fls", "Sleuth Kit: lists every file in a disk image, deleted ones too (Step 28)",
+         "sudo apt install sleuthkit"),
+    Tool("tsk_recover", "Sleuth Kit: copies the files out of a disk image, deleted ones too (Step 28)",
+         "sudo apt install sleuthkit"),
     Tool("tshark", "Wireshark's command-line tool, for network captures (Step 29)", "sudo apt install tshark"),
     Tool("node", "runs CyberChef; needs Node.js 24 or newer (Step 30)",
          "get Node.js 24 from nodejs.org or with nvm (Ubuntu's own package is version 22, too old)"),
@@ -59,7 +65,8 @@ class Result:
     ran: bool = False          # False when the tool isn't installed, so nothing was run
     code: int | None = None    # the program's exit code (0 usually means it worked)
     output: str = ""           # what it printed: its normal output, then its error output
-    files: dict = field(default_factory=dict)   # new files it wrote in its folder: {name: bytes}
+    files: dict = field(default_factory=dict)   # new files it wrote in its folder: {name: bytes}; a file in a
+                                                # folder it made keeps that folder, with "/" (out/home/notes.txt)
     timed_out: bool = False    # it was stopped for running past the time limit
     where: str = ""            # "this system" or "WSL"
 
@@ -132,11 +139,15 @@ def run(name, args, files=None, seconds=DEFAULT_SECONDS):
         except OSError as problem:
             return Result(name, ran=True, output=f"could not start it: {problem}", where=location.where)
         written = {}
-        for file_name in os.listdir(folder):
-            path = os.path.join(folder, file_name)
-            if file_name not in files and os.path.isfile(path):
-                with open(path, "rb") as handle:
-                    written[file_name] = handle.read()
+        for root, folders, names in os.walk(folder):
+            # a link could lead out of the folder (a file made to trick the tool), so links are never followed
+            folders[:] = sorted(name for name in folders if not os.path.islink(os.path.join(root, name)))
+            for file_name in sorted(names):
+                path = os.path.join(root, file_name)
+                relative = os.path.relpath(path, folder).replace(os.sep, "/")
+                if relative not in files and not os.path.islink(path) and os.path.isfile(path):
+                    with open(path, "rb") as handle:
+                        written[relative] = handle.read()
         output = (done.stdout + done.stderr).decode("utf-8", "replace")
         stopped = location.where == "WSL" and done.returncode in (124, 137)   # what "timeout" returns
         return Result(name, ran=True, code=done.returncode, output=output, files=written, timed_out=stopped,

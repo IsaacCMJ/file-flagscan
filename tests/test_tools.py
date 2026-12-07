@@ -51,7 +51,8 @@ class Finding(unittest.TestCase):
 
     def test_every_planned_tool_is_known(self):
         self.assertEqual([tool.name for tool in tools.TOOLS],
-                         ["steghide", "stegseek", "zsteg", "pngcheck", "exiftool", "binwalk", "tshark", "node"])
+                         ["steghide", "stegseek", "zsteg", "pngcheck", "exiftool", "binwalk", "mmls", "fls",
+                          "tsk_recover", "tshark", "node"])
 
 
 class Running(unittest.TestCase):
@@ -66,6 +67,25 @@ class Running(unittest.TestCase):
         self.assertEqual(result.code, 0)
         self.assertEqual(result.output.strip(), "HELLO")
         self.assertEqual(result.files, {"out.txt": b"made"}, "only files the program created come back")
+
+    def test_files_written_in_folders_come_back_with_their_folders(self):
+        # tsk_recover copies a disk image's files out with their folders (Step 28)
+        script = ("import os; os.makedirs('out/home/kim'); open('out/home/kim/notes.txt', 'w').write('hi');"
+                  "open('out/top.txt', 'w').write('top'); os.makedirs('out/empty')")
+        result = self.run_python(script, files={"in.bin": b"disk"})
+        self.assertEqual(result.files, {"out/home/kim/notes.txt": b"hi", "out/top.txt": b"top"})
+
+    def test_a_link_the_program_made_is_not_followed(self):
+        # a link could point anywhere on the machine; where links can't be made, nothing comes back either
+        script = chr(10).join(["import os",
+                               "try:",
+                               "    os.symlink(os.path.dirname(os.__file__), 'away')",
+                               "    os.symlink(os.__file__, 'file_link')",
+                               "except OSError:",
+                               "    pass",
+                               "open('real.txt', 'w').write('real')"])
+        result = self.run_python(script)
+        self.assertEqual(result.files, {"real.txt": b"real"})
 
     def test_arguments_arrive_exactly_as_given(self):
         odd = ["a b", 'q"uote', "semi;colon", "$HOME", "back\\slash", "", "x.jpg; rm -rf ~"]
@@ -110,14 +130,15 @@ class CommandLine(unittest.TestCase):
         self.assertRegex(out, r"steghide +found \(WSL\)")
         self.assertRegex(out, r"stegseek +missing")
         self.assertIn("to install it in Ubuntu: sudo apt install stegseek", out)
-        self.assertIn("1 found, 7 missing", out)
+        self.assertIn("1 found, 10 missing", out)
 
     def test_every_scan_starts_with_a_tools_line(self):
         found = fake_tools(steghide="WSL", exiftool="WSL", binwalk="this system")
         with mock.patch.object(tools, "locate_all", lambda: found):
             _, out, _ = run_flagscan("sample", sample("plain_flag.txt"))
         self.assertEqual(out.splitlines()[1], "tools: binwalk (this system); steghide, exiftool (WSL); "
-                                              "missing: stegseek, zsteg, pngcheck, tshark, node  (see --tools)")
+                                              "missing: stegseek, zsteg, pngcheck, mmls, fls, tsk_recover, tshark, node  "
+                                              "(see --tools)")
 
     def test_nothing_installed(self):
         with mock.patch.object(tools, "locate_all", lambda: fake_tools()):
