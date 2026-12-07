@@ -3,6 +3,7 @@
 
     python make_samples.py              writes them into samples/
     python make_samples.py --steghide   makes the steghide samples in stored_samples/ again
+    python make_samples.py --disk       makes the ext4 file system in stored_samples/ again
 
 Every sample is listed once, in SAMPLES, together with what the tool must say about it.
 The tests read the same list, so a sample and its expected result can't drift apart.
@@ -1196,6 +1197,256 @@ SAMPLES += [
 ]
 
 
+# Step 28: disk images. A FAT file system and the partition tables around it are simple enough to
+# build here, byte by byte, the way DOS and Windows lay them out. An ext4 file system is not: it was
+# made once with Linux's own mke2fs and debugfs and is kept in stored_samples/ (python make_samples.py
+# --disk makes it again, with mke2fs and debugfs here or in WSL). Reading any of them needs Sleuth Kit.
+SECTOR = 512
+
+
+def _fat_short_name(long_name, taken):
+    """The 8.3 name DOS gives a file (NOTES.TXT, or SAMPLE~1.TXT when the long name doesn't fit)."""
+    stem, dot, extension = long_name.upper().rpartition(".")
+    if not dot:
+        stem, extension = long_name.upper(), ""
+    keep = lambda text, most: "".join(char for char in text if char.isascii() and char.isalnum())[:most]
+    short_stem, short_extension = keep(stem, 8) or "FILE", keep(extension, 3)
+    if (short_stem + ("." + short_extension if short_extension else "")) != long_name.upper() or \
+            (short_stem, short_extension) in taken:
+        number = 1
+        while (f"{short_stem[:6]}~{number}", short_extension) in taken:
+            number += 1
+        short_stem = f"{short_stem[:6]}~{number}"
+    taken.add((short_stem, short_extension))
+    return short_stem.ljust(8).encode("ascii") + short_extension.ljust(3).encode("ascii")
+
+
+def _fat_checksum(short):
+    total = 0
+    for byte in short:
+        total = (((total & 1) << 7) + (total >> 1) + byte) & 0xFF
+    return total
+
+
+def _fat_long_name(long_name, short):
+    """The long-name entries that come before a file's 8.3 entry, last part first. Each holds 13
+    characters of the name in UTF-16, in three pieces (5, 6 and 2 characters)."""
+    units = list(struct.unpack(f"<{len(long_name)}H", long_name.encode("utf-16-le"))) + [0]
+    units += [0xFFFF] * (-len(units) % 13)
+    parts = [units[i:i + 13] for i in range(0, len(units), 13)]
+    entries = [struct.pack("<B5HBBB6HH2H", number | (0x40 if number == len(parts) else 0), *part[:5], 0x0F, 0,
+                           _fat_checksum(short), *part[5:11], 0, *part[11:13])
+               for number, part in enumerate(parts, 1)]
+    return entries[::-1]
+
+
+def fat12_image(files, deleted=(), label="SAMPLES", hidden_sectors=0):
+    """A 360 KB FAT12 file system holding the files ({path: bytes}; folders are made as needed), each
+    with a long name. The paths in `deleted` are then deleted the way DOS and Windows do it: the first
+    byte of each of their directory entries becomes E5 and their clusters are freed in the FAT, but
+    their bytes stay where they were."""
+    total, per_cluster, reserved, copies, roots, per_fat, media = 720, 2, 1, 2, 112, 2, 0xFD
+    cluster_bytes = per_cluster * SECTOR
+    data_start = reserved + copies * per_fat + roots * 32 // SECTOR
+    image = bytearray(total * SECTOR)
+    fat = [0] * ((total - data_start) // per_cluster + 2)
+    fat[0], fat[1] = 0xF00 | media, 0xFFF
+    date, time = ((2026 - 1980) << 9) | (12 << 5) | 7, (10 << 11) | (30 << 5)   # 2026-12-07 10:30
+    folders, taken = {"": []}, {"": set()}
+
+    def add(path, data, is_folder=False):
+        parent, _, name = path.rpartition("/")
+        if parent not in folders:
+            add(parent, b"", is_folder=True)
+        folders[parent].append((path, name, _fat_short_name(name, taken[parent]), data, is_folder))
+        if is_folder:
+            folders[path], taken[path] = [], set()
+
+    for path, data in files.items():
+        add(path, data)
+
+    clusters, chains, entries_at, free = {}, {}, {}, [2]
+
+    def allocate(path, size):   # one piece, so a deleted file can come back
+        count = -(-size // cluster_bytes)
+        chain = list(range(free[0], free[0] + count))
+        for here, after in zip(chain, chain[1:] + [0xFFF]):
+            fat[here] = after
+        free[0] += count
+        clusters[path], chains[path] = (chain[0] if chain else 0), chain
+
+    def folder_size(path):
+        return 64 + sum(32 * (len(_fat_long_name(name, short)) + 1) for _, name, short, _, _ in folders[path])
+
+    def place(folder):
+        for path, _, _, data, is_folder in folders[folder]:
+            allocate(path, folder_size(path) if is_folder else len(data))
+            if is_folder:
+                place(path)
+
+    def entry(short, attributes, first, size):
+        return struct.pack("<11sBBBHHHHHHHI", short, attributes, 0, 0, time, date, date, 0, time, date, first, size)
+
+    def write(folder, at, parent):
+        if folder:   # every folder but the top one starts with "." and ".."
+            image[at:at + 64] = entry(b".          ", 0x10, clusters[folder], 0) + entry(b"..         ", 0x10, parent, 0)
+            at += 64
+        for path, name, short, data, is_folder in folders[folder]:
+            records = _fat_long_name(name, short) + [entry(short, 0x10 if is_folder else 0x20, clusters[path],
+                                                           0 if is_folder else len(data))]
+            entries_at[path] = [at + 32 * number for number in range(len(records))]
+            for record in records:
+                image[at:at + 32] = record
+                at += 32
+            start = (data_start + (clusters[path] - 2) * per_cluster) * SECTOR
+            if is_folder:
+                write(path, start, clusters[folder] if folder else 0)
+            elif data:
+                image[start:start + len(data)] = data
+
+    place("")
+    write("", (reserved + copies * per_fat) * SECTOR, 0)
+    for path in deleted:
+        for at in entries_at[path]:
+            image[at] = 0xE5
+        for cluster in chains[path]:
+            fat[cluster] = 0
+    table = bytearray(per_fat * SECTOR)
+    for number, value in enumerate(fat):   # FAT12: two 12-bit numbers in every three bytes
+        at = number * 3 // 2
+        word = struct.unpack_from("<H", table, at)[0]
+        struct.pack_into("<H", table, at, (word & 0xF000) | value if number % 2 == 0 else (word & 0x000F) | (value << 4))
+    for copy in range(copies):
+        start = (reserved + copy * per_fat) * SECTOR
+        image[start:start + len(table)] = table
+    boot = struct.pack("<3s8sHBHBHHBHHHIIBBBI11s8s", b"\xeb\x3c\x90", b"MSDOS5.0", SECTOR, per_cluster, reserved, copies,
+                       roots, total, media, per_fat, 9, 2, hidden_sectors, 0, 0, 0, 0x29, 0x20261207,
+                       label.ljust(11)[:11].encode("ascii"), b"FAT12   ")
+    image[:len(boot)] = boot
+    image[510:512] = b"\x55\xaa"
+    return bytes(image)
+
+
+def mbr_disk(partitions, sectors):
+    """A disk with a DOS (MBR) partition table. Each partition is (first sector, its bytes, type byte)."""
+    disk = bytearray(sectors * SECTOR)
+    for slot, (start, data, kind) in enumerate(partitions):
+        disk[446 + 16 * slot:462 + 16 * slot] = struct.pack("<B3sB3sII", 0x80 if slot == 0 else 0, b"\xfe\xff\xff", kind,
+                                                            b"\xfe\xff\xff", start, -(-len(data) // SECTOR))
+        disk[start * SECTOR:start * SECTOR + len(data)] = data
+    disk[510:512] = b"\x55\xaa"
+    return bytes(disk)
+
+
+BASIC_DATA = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"   # the GPT type of a Windows data partition
+
+
+def gpt_disk(partitions, sectors, sector_size=SECTOR):
+    """A disk with a GPT partition table, and the protective MBR in front of it that tells old
+    programs the disk is in use. Each partition is (first sector, its bytes, type GUID, name). Newer
+    disks have 4,096-byte sectors; GPT then counts in those."""
+    import uuid
+    disk = bytearray(sectors * sector_size)
+    entries = bytearray(128 * 128)
+    disk_guid = uuid.UUID("20261207-0028-4000-8000-000000000028")
+    for slot, (start, data, kind, name) in enumerate(partitions):
+        last = start + -(-len(data) // sector_size) - 1
+        unique = uuid.UUID(int=disk_guid.int + slot + 1)
+        entries[128 * slot:128 * (slot + 1)] = struct.pack("<16s16sQQQ72s", uuid.UUID(kind).bytes_le, unique.bytes_le,
+                                                            start, last, 0, name.encode("utf-16-le"))
+        disk[start * sector_size:start * sector_size + len(data)] = data
+    last_lba = sectors - 1
+
+    def header(mine, other, entries_at):
+        fields = struct.pack("<8sIIIIQQQQ16sQIII", b"EFI PART", 0x00010000, 92, 0, 0, mine, other, 34, last_lba - 33,
+                             disk_guid.bytes_le, entries_at, 128, 128, zlib.crc32(entries))
+        return fields[:16] + struct.pack("<I", zlib.crc32(fields)) + fields[20:]
+
+    disk[sector_size:sector_size + 92] = header(1, last_lba, 2)   # the table, and its spare copy at the end
+    disk[2 * sector_size:2 * sector_size + len(entries)] = entries
+    disk[(last_lba - 32) * sector_size:(last_lba - 32) * sector_size + len(entries)] = entries
+    disk[last_lba * sector_size:last_lba * sector_size + 92] = header(last_lba, 1, last_lba - 32)
+    disk[446:462] = struct.pack("<B3sB3sII", 0, b"\x00\x02\x00", 0xEE, b"\xff\xff\xff", 1, min(sectors - 1, 0xFFFFFFFF))
+    disk[510:512] = b"\x55\xaa"
+    return bytes(disk)
+
+
+EXT4_FILES = {   # what the stored ext4 file system holds; tmp/gone.txt is then deleted, the way Linux does it
+    "home/kim/notes.txt": b"Reminder for later: sample{read_from_the_partition}\n",
+    "home/kim/.ash_history": b"ls /tmp\ncat /tmp/gone.txt\nrm /tmp/gone.txt\n",
+    "etc/hostname": b"sample-box\n",
+    "tmp/gone.txt": b"sample{wiped_by_linux}\n",
+}
+EXT4_TIME = 1796601600   # 2026-12-07 00:00 UTC, so the stored file system's times don't depend on the day it was made
+# Made in a scratch folder. Linux deletes an ext4 file by freeing its blocks and emptying the list of
+# them in its record (the size goes to 0); debugfs's "rm" only frees them, so the record is emptied by
+# hand after it. The file's bytes stay in their block, where the flag search of the whole image finds them.
+EXT4_SCRIPT = f"""set -e
+find root -exec touch -h -d @{EXT4_TIME} {{}} +
+E2FSPROGS_FAKE_TIME={EXT4_TIME} mke2fs -q -t ext4 -b 1024 -U 20261207-0028-4000-8000-000000000028 -E root_owner=0:0 \\
+    -d root -F fs.img 1M
+inode=$(debugfs -R "stat /tmp/gone.txt" fs.img 2>/dev/null | awk '/^Inode:/ {{print $2; exit}}')
+debugfs -w -R "rm /tmp/gone.txt" fs.img
+debugfs -w -R "sif <$inode> size 0" fs.img
+for word in 0 1 2 3 4 5; do debugfs -w -R "sif <$inode> block[$word] 0" fs.img; done
+debugfs -w -R "sif <$inode> block[0] 0xF30A" fs.img
+debugfs -w -R "sif <$inode> block[1] 4" fs.img
+"""
+
+
+def remake_disk_samples():
+    """Make the stored ext4 file system again, with mke2fs and debugfs on this system or in WSL."""
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="flagscan-ext4-") as folder:
+        for path, data in EXT4_FILES.items():
+            (Path(folder) / "root" / path).parent.mkdir(parents=True, exist_ok=True)
+            (Path(folder) / "root" / path).write_bytes(data)
+        (Path(folder) / "make.sh").write_text(EXT4_SCRIPT, newline="\n")
+        if shutil.which("mke2fs"):
+            command = ["sh", "make.sh"]
+        elif os.name == "nt" and shutil.which("wsl.exe"):
+            command = ["wsl.exe", "--cd", folder, "-e", "sh", "make.sh"]
+        else:
+            sys.exit("mke2fs isn't installed, here or in WSL. To install it in Ubuntu: sudo apt install e2fsprogs")
+        done = subprocess.run(command, cwd=folder, capture_output=True, text=True)
+        if done.returncode != 0 or not (Path(folder) / "fs.img").exists():
+            sys.exit(f"making the ext4 file system failed: {done.stdout}{done.stderr}")
+        STORED_DIR.mkdir(exist_ok=True)
+        (STORED_DIR / "ext4_files.img").write_bytes((Path(folder) / "fs.img").read_bytes())
+    print("ext4_files.img: made with mke2fs; tmp/gone.txt deleted the way Linux does it")
+
+
+FAT_FILES = {
+    "notes.txt": b"shopping: milk, eggs, bread\n",
+    "photos/cat.txt": b"a picture of a cat would go here\n",
+    "photos/secret.txt": b"sample{deleted_but_not_gone}\n",
+    "sample{in_a_long_name}.txt": b"the name is the clue\n",
+}
+
+SAMPLES += [
+    Sample("disk_fat.img", fat12_image(FAT_FILES, deleted=["photos/secret.txt"]), "FAT12 file system",
+           ["sample{deleted_but_not_gone}", "sample{in_a_long_name}"],
+           "a FAT file system whose deleted file comes back: it is scanned, and saved beside the image. A flag in a "
+           "long file name is found too (long names are UTF-16, in pieces of 13 letters, so the raw bytes never "
+           "hold it); the deleted file's own text is also in the raw bytes, where the flag search sees it",
+           inside={"secret.txt": ["sample{deleted_but_not_gone}"]}, needs="sleuthkit"),
+    Sample("disk_gpt.img", gpt_disk([(34, fat12_image({"readme.txt": b"sample{found_through_the_gpt}\n"},
+                                                      hidden_sectors=34), BASIC_DATA, "SAMPLES")], 34 + 720 + 34),
+           "disk image (GPT partition table)", ["sample{found_through_the_gpt}"],
+           "a disk with a GPT partition table and one FAT partition: the file in it is scanned",
+           inside={"readme.txt": ["sample{found_through_the_gpt}"]}, needs="sleuthkit"),
+    Sample("disk_mbr_ext4.img", mbr_disk([(63, stored("ext4_files.img"), 0x83)], 63 + 1024 * 1024 // SECTOR),
+           "disk image (DOS partition table)", ["sample{read_from_the_partition}", "sample{wiped_by_linux}"],
+           "a disk with an MBR partition table and one ext4 partition: its files are scanned; a file deleted the way "
+           "Linux does it has its name listed and its contents gone (the flag search of the whole image still finds "
+           "its text, left behind in a free block)",
+           inside={"notes.txt": ["sample{read_from_the_partition}"]}, needs="sleuthkit"),
+]
+
+
 def build(folder=SAMPLES_DIR):
     """Write every sample into the folder and return the folder."""
     folder = Path(folder)
@@ -1208,6 +1459,8 @@ def build(folder=SAMPLES_DIR):
 if __name__ == "__main__":
     if sys.argv[1:] == ["--steghide"]:
         remake_steghide_samples()
+    elif sys.argv[1:] == ["--disk"]:
+        remake_disk_samples()
     else:
         target = build(sys.argv[1] if len(sys.argv) > 1 else SAMPLES_DIR)
         print(f"{len(SAMPLES)} samples written to {target}")

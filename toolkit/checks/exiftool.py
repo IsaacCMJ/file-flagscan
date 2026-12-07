@@ -35,8 +35,10 @@ fields are still searched for flags, because exiftool has undone the text's own 
 A flag in exiftool's text that an earlier check already reported (a caption stored as plain text,
 which the flag search saw) is not reported again: the step line counts only what exiftool added.
 exiftool's warnings and errors ("Invalid xref table") are listed too, as they say a file is
-damaged or was edited by hand, except in JPEG, PNG and zip files, whose structure flagscan's own
-checks walk and report on, and in text files, where they only say the text isn't tidy HTML or XML.
+damaged or was edited by hand, except in JPEG, PNG and zip files and disk images, whose structure
+flagscan's own checks walk and report on (a disk image's through Sleuth Kit, since Step 28: there
+exiftool only says "First 1025 bytes of file is binary zeros"), and in text files, where they only
+say the text isn't tidy HTML or XML.
 
 exiftool runs through the tool adapter (toolkit/tools.py), here or inside WSL, on every file in
 every scan (Isaac's choice): about a third of a second each from Windows. The copy is always
@@ -69,7 +71,7 @@ SHOWN_ELSEWHERE = {
     "png": re.compile(rf"{EXIF}|{XMP}|PNG(-[^:]*)?:"),                                  # metadata, png_chunks
     "zip": re.compile(r"ZIP:|File:Comment$"),                                           # archives
 }
-WALKED = {"jpg", "png", "zip"}   # file types whose structure flagscan's checks walk, reporting any problem
+WALKED = {"jpg", "png", "zip", "disk"}   # file types whose structure flagscan's checks walk, reporting any problem
 TEXT = "text"                     # identify()'s name for a text file, which the other checks read whole
 COLOUR_PROFILE = re.compile(r"ICC(_Profile|-.*)?$")
 VERSION = re.compile(r".*Version$")

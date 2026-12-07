@@ -33,6 +33,21 @@ class Writing(unittest.TestCase):
             result = save_found_files([saved("out/a.bin"), saved("out/b.png")], folder)
         self.assertTrue(result[0].message.startswith("saved 2 files in"))
 
+    def test_one_file_is_one_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            result = save_found_files([saved("disk_deleted/notes.txt")], folder)
+        self.assertEqual(result[0].message, f"saved 1 file in {Path(folder) / 'disk_deleted'}")
+
+    def test_folders_inside_folders_are_made_each_with_its_own_line(self):   # a disk image's deleted files (Step 28)
+        with tempfile.TemporaryDirectory() as folder:
+            result = save_found_files([saved("disk_deleted/home/kim/a.txt", b"a"), saved("disk_deleted/b.txt", b"b"),
+                                       saved("disk_deleted/home/kim/c.txt", b"c")], folder)
+            deleted = Path(folder) / "disk_deleted"
+            self.assertEqual((deleted / "home" / "kim" / "a.txt").read_bytes(), b"a")
+            self.assertEqual((deleted / "b.txt").read_bytes(), b"b")
+        self.assertEqual([f.message for f in result],
+                         [f"saved 2 files in {deleted / 'home' / 'kim'}", f"saved 1 file in {deleted}"])
+
     def test_a_name_that_leads_outside_the_folder_is_refused(self):
         with tempfile.TemporaryDirectory() as parent:
             folder = Path(parent) / "scan"

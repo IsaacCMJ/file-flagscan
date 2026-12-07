@@ -154,7 +154,8 @@ def save_found_files(findings, folder):
             except OSError as problem:
                 kept.append(Finding(Kind.WARNING, f"could not save {destination}: {problem.strerror}", check="save"))
     for where, files in saved_in.items():
-        noun = "pictures" if all(name.lower().endswith(PICTURE_ENDINGS) for name in files) else "files"
+        noun = "picture" if all(name.lower().endswith(PICTURE_ENDINGS) for name in files) else "file"
+        noun += "" if len(files) == 1 else "s"
         kept.append(Finding(Kind.NOTE, f"saved {len(files)} {noun} in {where or '.'}", check="save"))
     return kept
 

@@ -18,13 +18,15 @@ except ImportError:
     HAS_PILLOW = False
 
 INSTALLED = {"Pillow": HAS_PILLOW, **{name: tools.locate_all().get(name) is not None
-                                    for name in ("steghide", "exiftool", "binwalk")}}
-REMEMBERED = ("steghide", "exiftool", "binwalk")   # the tools whose answers the tests remember
+                                    for name in ("steghide", "exiftool", "binwalk")},
+             "sleuthkit": all(tools.locate_all().get(name) for name in ("mmls", "fls", "tsk_recover"))}
+# the tools whose answers the tests remember: each gives the same answer for the same file every time
+REMEMBERED = ("steghide", "exiftool", "binwalk", "mmls", "fls", "tsk_recover")
 
 
 def _remembering(run):
-    """tools.run, except that a run of steghide, exiftool or binwalk made before with the same
-    arguments and the same file contents gives its answer again without starting the program. The
+    """tools.run, except that a run of steghide, exiftool, binwalk or Sleuth Kit made before with the
+    same arguments and the same file contents gives its answer again without starting the program. The
     suite scans the same samples many times (295 steghide runs, only 43 of them different), and
     from Windows each start costs a third of a second (exiftool) to a second and a half (binwalk).
     Every different run still reaches the real program once."""

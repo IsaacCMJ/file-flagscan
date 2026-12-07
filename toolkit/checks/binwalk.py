@@ -15,7 +15,9 @@ knows about this file, and left out when it is:
   * at an offset where the hidden-files check already found something (a file inside, data after
     the end, a thumbnail);
   * a known part of a known file: a PNG's own compressed pixels and its EXIF, a JPEG's EXIF, a
-    PDF's compressed pages, a zip's own member headers and end record. A known file is this file,
+    PDF's compressed pages, a zip's own member headers and end record, a disk image's partitions
+    and file systems (Step 28: the disk check reads them, and the files in them, through Sleuth
+    Kit; cut out, a partition would be read twice). A known file is this file,
     or one hidden-files found inside it, up to where that file really ends. Inside an archive
     flagscan opens (zip, gzip, bzip2, xz, tar), every find is left to the archives check, which
     opens what's inside: binwalk would only see the members again, or chance matches in the
@@ -66,6 +68,8 @@ OWN_PARTS = {
     "jpg": re.compile(r"TIFF image data"),                          # its EXIF
     "pdf": re.compile(r"Zlib compressed data"),                     # its compressed pages, fonts and pictures
     "zip": re.compile(r"(Zip archive data|End of Zip archive)"),    # its own members' headers and end record
+    # a disk image's partitions and file systems, which the disk_image check reads (Step 28)
+    "disk": re.compile(r".*(filesystem|file system|boot (record|sector)|partition)", re.IGNORECASE),
 }
 # Signatures that mark text or a table of numbers, never the start of a file flagscan could open.
 NOT_FILES = re.compile(r"(Copyright string|Unix path|Neighborly text|HTML document (header|footer)|XML document|"
