@@ -341,7 +341,9 @@ class BitPlanes(unittest.TestCase):
 class Advice(unittest.TestCase):
     def test_pngcheck_advice_is_dropped_but_the_rest_stays(self):
         block = block_of("whole.png")
-        self.assertNotIn("pngcheck", block)
+        # since Step 27b the pngcheck check drops this (it ran) or gives its own (pngcheck is missing):
+        # both are tested in tests/test_pngcheck.py
+        self.assertNotIn("Check the chunks and checksums: pngcheck", block)
         self.assertIn("zsteg", block)
         # the binwalk line is the binwalk check's to drop (it ran) or keep (binwalk is missing) since
         # Step 27: both are tested in tests/test_binwalk.py

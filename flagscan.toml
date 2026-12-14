@@ -12,8 +12,10 @@
 # exiftool and binwalk are outside programs (Step 27): they run on every file, which costs about
 # 2 seconds a file from Windows. Take them out of a list to scan faster without them.
 # disk_image runs only on disk images and file systems; it needs Sleuth Kit (Step 28).
-quick = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives", "disk_image", "exiftool", "binwalk", "passphrase_clues", "steghide"]
-full = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "pixel_directions", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives", "disk_image", "exiftool", "binwalk", "passphrase_clues", "steghide"]
+# pngcheck runs on every PNG, about half a second each from Windows (Step 27b).
+# zsteg tries thousands of pixel-bit readings, 2 to 21 seconds a picture from Windows, so full only (Step 27b).
+quick = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives", "disk_image", "exiftool", "binwalk", "pngcheck", "passphrase_clues", "steghide"]
+full = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "pixel_directions", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives", "disk_image", "exiftool", "binwalk", "pngcheck", "zsteg", "passphrase_clues", "steghide"]
 
 # What stops a scan from running forever.
 [limits]

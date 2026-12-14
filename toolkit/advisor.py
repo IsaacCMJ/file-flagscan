@@ -67,7 +67,8 @@ def flag_found(target, findings, context):
 # check) still suggests.
 ALREADY_DONE_BY = {
     "strings": re.compile(r":\s*strings\b"),
-    "png_chunks": re.compile(r":\s*pngcheck\b"),
+    "pngcheck": re.compile(r":\s*pngcheck\b"),   # the chunk check's entry until pngcheck got a check of its own (Step 27b)
+    "zsteg": re.compile(r":\s*zsteg\b"),   # zsteg -a, in --profile full (Step 27b)
     "archives": re.compile(r":\s*(unzip -l|tar -tf|tar -xf|gzip -dk|bzip2 -dk|xz -dk)\b"),
     "png_size": re.compile(r"size was probably edited"),
     "steghide": re.compile(r":\s*steghide extract\b"),

@@ -715,6 +715,18 @@ def jpeg_with_thumbnail(thumbnail):
     return main[:2] + app1 + main[2:]   # after the FF D8 start marker, before the rest
 
 
+def apple_idot(height=16):
+    """Apple's iDOT chunk, 28 bytes, laid out as in a macOS screenshot: how many parts the rows are
+    split into (2, so they can be unpacked side by side), then 12 bytes for each part, which (as
+    people who took screenshots apart worked out) give its first row, its number of rows, and where
+    its pixel data starts, counted from the start of the iDOT chunk. This sample keeps all its pixels
+    in one IDAT chunk, so both parts point at it; neither pngcheck nor flagscan checks where they point.
+    (Until Step 27b this sample's iDOT was 28 zero bytes, which pngcheck rightly calls invalid: a count
+    of 0 parts fits a 4-byte chunk.)"""
+    half = height // 2
+    return struct.pack(">7I", 2, 0, half, 40, half, height - half, 40)   # 40: the iDOT chunk's own length
+
+
 SAMPLES += [
     # Fix 1: a base64 flag far enough down a long log that the old 300-piece limit missed it
     Sample("buried_base64.txt", buried_base64(b"sample{deep_in_the_log}"), "text",
@@ -732,7 +744,7 @@ SAMPLES += [
            "a JPEG carrying a small JPEG thumbnail in its EXIF header, like a camera photo",
            inside={"photo_with_thumb.thumbnail.jpg": []}),
     # Fix 4: PNG chunks real programs write are not called "made-up"
-    Sample("png_apple_idot.png", png_bytes(extra=_png_chunk(b"iDOT", bytes(28))), "PNG image", [],
+    Sample("png_apple_idot.png", png_bytes(extra=_png_chunk(b"iDOT", apple_idot())), "PNG image", [],
            "a PNG with Apple's iDOT chunk (28 bytes), as in every macOS screenshot"),
     Sample("png_bad_idot.png", png_bytes(extra=_png_chunk(b"iDOT", bytes(10))), "PNG image", [],
            "a PNG with an iDOT chunk of the wrong size (10, not 28): still suspicious"),
@@ -1444,6 +1456,137 @@ SAMPLES += [
            "Linux does it has its name listed and its contents gone (the flag search of the whole image still finds "
            "its text, left behind in a free block)",
            inside={"notes.txt": ["sample{read_from_the_partition}"]}, needs="sleuthkit"),
+]
+
+
+def stored_zlib(data):
+    """zlib data that isn't compressed at all: one "stored" block, holding the bytes as they are.
+
+    The 2-byte zlib header (78 01), a block header byte (01: the last block, stored), the length
+    and its bitwise opposite (2 bytes each, low byte first), the data, then zlib's own checksum of
+    the data (Adler-32, 4 bytes). zlib.compress can give different bytes from one zlib version to
+    the next; these never change, so a sample can change one byte and know what a reader will find.
+    One stored block holds at most 65535 bytes.
+    """
+    return (b"\x78\x01\x01" + struct.pack("<HH", len(data), len(data) ^ 0xFFFF) + data
+            + struct.pack(">I", zlib.adler32(data)))
+
+
+PLAIN_ROWS = b"".join(b"\x00" + bytes([40, 90, 160]) * 16 for _ in range(16))   # png_bytes' 16 rows of one colour
+
+
+def png_around(*chunks):
+    """The PNG magic bytes and png_bytes' header (16 x 16, RGB), then the chunks given, then IEND."""
+    header = struct.pack(">IIBBBBB", 16, 16, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", header) + b"".join(chunks) + _png_chunk(b"IEND", b"")
+
+
+def png_with_broken_pixels():
+    """A byte of the compressed pixel data was changed, and the IDAT chunk's checksum fixed to match.
+
+    The chunk checksum (CRC) fits, so the chunk check sees nothing wrong. But zlib keeps a checksum
+    of its own at the end of the data (Adler-32), and that one no longer matches."""
+    data = bytearray(stored_zlib(PLAIN_ROWS))
+    data[100] ^= 0xFF      # a green value in the second row: a stored block's data starts at byte 7
+    return png_around(_png_chunk(b"IDAT", bytes(data)))
+
+
+def png_with_bad_filter():
+    """Every row starts with filter 7. Only 0 to 4 exist, so no reader knows how to rebuild the rows."""
+    rows = b"".join(b"\x07" + bytes([40, 90, 160]) * 16 for _ in range(16))
+    return png_around(_png_chunk(b"IDAT", stored_zlib(rows)))
+
+
+def png_with_idat_apart():
+    """The pixel data split over two IDAT chunks with a text chunk between them. PNG says the IDATs
+    must come one after another; the picture still opens, so only a checker notices."""
+    data = stored_zlib(PLAIN_ROWS)
+    return png_around(_png_chunk(b"IDAT", data[:400]), text_chunk(b"Comment", b"put between the pixel chunks"),
+                      _png_chunk(b"IDAT", data[400:]))
+
+
+# Step 27b: damage that only pngcheck reports (the pngcheck tests check its warnings)
+SAMPLES += [
+    Sample("png_broken_pixels.png", png_with_broken_pixels(), "PNG image", [],
+           "a byte of the compressed pixels was changed and the chunk checksum fixed, so only zlib's own "
+           "checksum shows it: pngcheck reports the damage"),
+    Sample("png_bad_filter.png", png_with_bad_filter(), "PNG image", [],
+           "every row of pixels starts with a filter number that doesn't exist: pngcheck reports it"),
+    Sample("png_idat_apart.png", png_with_idat_apart(), "PNG image", [],
+           "a text chunk sits between the two IDAT chunks, where PNG doesn't allow one: pngcheck reports it"),
+    Sample("png_odd_idot.png", png_bytes(extra=_png_chunk(b"iDOT", bytes(range(200, 228)))), "PNG image", [],
+           "an iDOT chunk of Apple's size (28 bytes) holding other data: the chunk check trusts the size, "
+           "pngcheck reads the count at its start and reports that the size doesn't fit it"),
+]
+
+
+def primes_below(limit):
+    """The prime numbers below `limit`, by the sieve of Eratosthenes: cross out every multiple of
+    each number still standing, and what is left is prime."""
+    standing = bytearray([1]) * limit
+    standing[:2] = b"\x00\x00"   # 0 and 1 aren't prime
+    for number in range(2, int(limit ** 0.5) + 1):
+        if standing[number]:
+            standing[number * number::number] = bytes(len(range(number * number, limit, number)))
+    return [number for number in range(limit) if standing[number]]
+
+
+def hide_at_prime_pixels(values, width, height, message):
+    """Hide a message the way zsteg's b1,rgb,lsb,xy,prime reads it: in bit 0 of red, green and blue,
+    the first bit at the top of each byte, but only at the pixels whose number (0 is the top-left,
+    counting row by row) is a prime: 2, 3, 5, 7, 11... Written bit by bit, sharing nothing with zsteg."""
+    values = bytearray(values)
+    stream = "".join(f"{byte:08b}" for byte in message)
+    places = [pixel * 3 + channel for pixel in primes_below(width * height) for channel in range(3)]
+    if len(stream) > len(places):
+        raise ValueError(f"the message needs {len(stream)} bits but the prime pixels only have {len(places)}")
+    for place, bit in zip(places, stream):
+        values[place] = (values[place] & 0xFE) | int(bit)
+    return bytes(values)
+
+
+_NOTE_WORDS = ("the old pier was quiet at dawn and boats rocked in grey water while gulls called over the nets "
+               "a man in a red coat walked past the harbour wall with his dog that ran ahead to the end of the "
+               "jetty where one lamp still burned from the night before as fishermen mended ropes and talked "
+               "about weather prices tides engines and the long winter ahead").split()
+
+
+def long_note(flag):
+    """About 2,000 characters of plain words in a shuffled order, then the flag: zlib packs it into
+    more than 256 bytes, more than zsteg shows of a reading, so the whole reading must be copied out."""
+    chooser = random.Random(27)   # its own seed: the words are the same on every run
+    return " ".join(chooser.choice(_NOTE_WORDS) for _ in range(400)).encode() + b". The flag is " + flag + b"\n"
+
+
+_SHORT_NOTE = zlib.compress(b"the key is under the mat: sample{zlib_after_its_length}\n", 9)
+_PRIME_ZIP = zip_bytes({"prime_note.txt": squeezed(b"sample{a_zip_at_the_prime_pixels}")}, zipfile.ZIP_DEFLATED)
+
+# Step 27b: pixel data only zsteg reads. zsteg runs only with --profile full, so these say profile="full".
+SAMPLES += [
+    Sample("zsteg_prime.png", png_from_pixels(32, 32, hide_at_prime_pixels(busy_pixels(32, 32), 32, 32,
+                                                                           b"sample{only_at_the_prime_pixels}\x00")),
+           "PNG image", ["sample{only_at_the_prime_pixels}"],
+           "a flag in the last bits of only the prime-numbered pixels (2, 3, 5, 7...): zsteg reads those, "
+           "flagscan's pixel checks don't", "zsteg", needs="zsteg", profile="full"),
+    Sample("zsteg_zip_prime.png",
+           png_from_pixels(64, 64, hide_at_prime_pixels(busy_pixels(64, 64), 64, 64, _PRIME_ZIP)),
+           "PNG image", [], "a zip in the last bits of the prime-numbered pixels: zsteg names it, and it is copied out "
+           "and opened", inside={"prime_note.txt": ["sample{a_zip_at_the_prime_pixels}"]}, needs="zsteg",
+           profile="full"),
+    Sample("zsteg_zlib.png",
+           png_from_pixels(64, 64, hide_in_low_bits(busy_pixels(64, 64), 64, 64,
+                                                    zlib.compress(long_note(b"sample{zlib_packed_in_the_pixels}"), 9))),
+           "PNG image", [], "a long note packed with zlib in the last bits: its packed bytes (about 760) run past the "
+           "256 zsteg shows, so the whole reading is copied out and unpacked",
+           inside={"zsteg_zlib.zsteg_b1_rgb_lsb_xy.txt": ["sample{zlib_packed_in_the_pixels}"]}, needs="zsteg",
+           profile="full"),
+    Sample("zsteg_zlib_offset.png",
+           png_from_pixels(32, 32, hide_in_low_bits(busy_pixels(32, 32), 32, 32,
+                                                    struct.pack(">I", len(_SHORT_NOTE)) + _SHORT_NOTE)),
+           "PNG image", [], "a short note packed with zlib after 4 bytes giving its length: zsteg finds the stream "
+           "4 bytes in and unpacks it itself",
+           inside={"zsteg_zlib_offset.zsteg_b1_rgb_lsb_xy.txt": ["sample{zlib_after_its_length}"]}, needs="zsteg",
+           profile="full"),
 ]
 
 
