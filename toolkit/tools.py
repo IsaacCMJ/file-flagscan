@@ -7,7 +7,8 @@ Checks never start a program themselves. They ask this module, which:
   3. runs the program inside that folder with a list of arguments, never through a shell, so a
      strange file name or passphrase can never turn into a command; and with a time limit;
   4. collects what it printed and every new file it wrote in the folder, or in folders it made
-     there (tsk_recover keeps a disk image's folders);
+     there (tsk_recover keeps a disk image's folders); what it printed is kept as bytes too, for a
+     program that writes data rather than text (zsteg -E);
   5. deletes the folder again, even after an error.
 A program that isn't installed gives a result saying so, and the check reports "skipped" with the
 install command. A missing, failing or hanging program never stops a scan.
@@ -37,7 +38,7 @@ TOOLS = [
     Tool("stegseek", "cracks steghide passphrases with a word list, very fast (Step 26)", "sudo apt install stegseek"),
     Tool("zsteg", "tries many pixel-bit readings in PNG and BMP (Step 27b)",
          "sudo apt install ruby, then: sudo gem install zsteg"),
-    Tool("pngcheck", "checks every chunk of a PNG (Step 27b)", "sudo apt install pngcheck"),
+    Tool("pngcheck", "checks every chunk of a PNG and unpacks its pixels (Step 27b)", "sudo apt install pngcheck"),
     Tool("exiftool", "reads the metadata of almost any file (Step 27)", "sudo apt install libimage-exiftool-perl"),
     Tool("binwalk", "finds and extracts files hidden inside files (Step 27)", "sudo apt install binwalk"),
     Tool("mmls", "Sleuth Kit: lists the partitions of a disk image (Step 28)", "sudo apt install sleuthkit"),
@@ -69,6 +70,9 @@ class Result:
                                                 # folder it made keeps that folder, with "/" (out/home/notes.txt)
     timed_out: bool = False    # it was stopped for running past the time limit
     where: str = ""            # "this system" or "WSL"
+    stdout: bytes = b""        # its normal output exactly as written, for a program that writes data there
+                               # rather than text (zsteg -E, Step 27b); `output` is that and its error
+                               # output, read as text
 
 
 def _wsl_available():
@@ -151,7 +155,7 @@ def run(name, args, files=None, seconds=DEFAULT_SECONDS):
         output = (done.stdout + done.stderr).decode("utf-8", "replace")
         stopped = location.where == "WSL" and done.returncode in (124, 137)   # what "timeout" returns
         return Result(name, ran=True, code=done.returncode, output=output, files=written, timed_out=stopped,
-                      where=location.where)
+                      where=location.where, stdout=done.stdout)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 

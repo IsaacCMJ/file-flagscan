@@ -87,6 +87,13 @@ class Running(unittest.TestCase):
         result = self.run_python(script)
         self.assertEqual(result.files, {"real.txt": b"real"})
 
+    def test_its_normal_output_is_kept_as_bytes_too(self):
+        # zsteg -E writes a reading's raw bytes there (Step 27b); read as text, they would be spoiled
+        script = "import sys; sys.stdout.buffer.write(bytes(range(256))); print('note', file=sys.stderr)"
+        result = self.run_python(script)
+        self.assertEqual(result.stdout, bytes(range(256)), "only the normal output, byte for byte")
+        self.assertIn("note", result.output)
+
     def test_arguments_arrive_exactly_as_given(self):
         odd = ["a b", 'q"uote', "semi;colon", "$HOME", "back\\slash", "", "x.jpg; rm -rf ~"]
         result = self.run_python("import sys, json; print(json.dumps(sys.argv[1:]))", odd)
