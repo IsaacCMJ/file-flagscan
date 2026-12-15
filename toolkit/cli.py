@@ -4,7 +4,7 @@ import os
 import re
 import sys
 
-from . import tools
+from . import convert, tools
 from .advisor import RULES
 from .checks import load_checks
 from .config import ConfigError, load_config
@@ -24,7 +24,17 @@ example: python flagscan.py hkcert26 chall.png notes.txt
          python flagscan.py --list        shows every check and next-move rule
          python flagscan.py --tools       shows which outside tools (steghide, zsteg...) are installed
 
-The flag prefix is the part of a flag before the braces: for hkcert26{...} type hkcert26."""
+The flag prefix is the part of a flag before the braces: for hkcert26{...} type hkcert26.
+
+converters (no flag prefix):
+         python flagscan.py --pdf notes.pdf page1.png page2.png page10.png
+                          puts pictures into one PDF, a page each, in name order (page2 before page10);
+                          a folder (scans\\) or a wildcard ("scans\\*.jpg") works as well
+         python flagscan.py --convert png photo.webp      saves a copy of the picture as photo.png
+                          (png, jpg, bmp, gif, webp or tif)"""
+
+# Picture extensions: a --pdf name ending in one of these is a picture typed where the PDF's name goes
+PICTURE_NAMES = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff")
 
 # Letters, digits, _ and -. No braces: PowerShell reads {...} as its own syntax and stops
 # with an error before Python even starts, so the prefix alone is what gets typed.
@@ -160,6 +170,27 @@ def save_found_files(findings, folder):
     return kept
 
 
+def run_converter(args):
+    """--pdf or --convert (Step 31). A converter takes no flag prefix, so the first word is a
+    picture like the rest."""
+    if args.pdf is not None and args.convert is not None:
+        raise InputError("use --pdf or --convert, not both")
+    if args.text is not None:
+        raise InputError("--text is for scanning: --pdf and --convert take pictures")
+    if args.pdf is not None and (not args.pdf.strip() or args.pdf.lower().endswith(PICTURE_NAMES)):
+        raise InputError("--pdf takes the PDF's name first: --pdf notes.pdf page1.png page2.png")
+    pictures = ([args.prefix] if args.prefix else []) + args.files
+    if not pictures:
+        raise InputError("no pictures were given")
+    try:
+        if args.pdf is not None:
+            return convert.make_pdf(pictures, args.pdf)
+        return convert.change_format(args.convert, pictures)
+    except convert.ConvertError as problem:
+        print(f"error: {problem}", file=sys.stderr)
+        return 2
+
+
 def main(argv=None):
     parser = _Parser(prog="flagscan.py", add_help=False)
     parser.add_argument("-h", "--help", action="store_true")
@@ -170,6 +201,8 @@ def main(argv=None):
     parser.add_argument("--text")
     parser.add_argument("-q", "--quiet", action="store_true")  # no step-by-step progress lines
     parser.add_argument("--passphrase", action="append", default=[])  # may be given again for more
+    parser.add_argument("--pdf")       # converters (Step 31): the PDF to make from the pictures given
+    parser.add_argument("--convert")   # or the format to save each picture again in
     parser.add_argument("prefix", nargs="?")
     parser.add_argument("files", nargs="*")
     try:
@@ -183,6 +216,8 @@ def main(argv=None):
         if args.tools:
             list_tools()
             return 0
+        if args.pdf is not None or args.convert is not None:
+            return run_converter(args)
         check_input(args.prefix, args.files, args.text)
     except InputError as problem:
         print(f"error: {problem}\n\n{USAGE}", file=sys.stderr)
