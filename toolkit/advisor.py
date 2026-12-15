@@ -77,6 +77,8 @@ ALREADY_DONE_BY = {
     # it lists, copies out and shows the timeline (Step 28b); its own timeline advice, given for a file
     # system whose times it couldn't read, has the offsets
     "disk_image": re.compile(r":\s*(fls|icat)\b"),
+    # it follows the conversations and exports the files sent (Step 29); its own advice names those it didn't follow
+    "network_capture": re.compile(r"Follow > TCP Stream|Export Objects"),
 }
 
 

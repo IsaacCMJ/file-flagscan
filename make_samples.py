@@ -13,6 +13,7 @@ import base64
 import bz2
 import gzip
 import io
+import ipaddress
 import lzma
 import math
 import random
@@ -1739,6 +1740,201 @@ SAMPLES += [
            "has no name left: it comes back from $OrphanFiles",
            inside={"notes.txt": ["sample{changed_apart_from_the_rest}"],
                    "OrphanFile-36": ["sample{its_name_is_gone}"]}, needs="sleuthkit"),
+]
+
+
+# Step 29: network captures, built packet by packet, so no outside tool is needed and nothing is
+# stored. Each packet is what crossed the network: Ethernet, then IPv4 or IPv6, then TCP or UDP,
+# each with its checksum, then the data; the capture file adds the time each packet was seen.
+SYN, RST, PSH, ACK, FIN = 0x02, 0x04, 0x08, 0x10, 0x01
+
+
+def _internet_checksum(data):
+    """The 16-bit sum that IP, TCP and UDP use as their checksum."""
+    if len(data) % 2:
+        data += b"\x00"
+    total = sum(struct.unpack(f"!{len(data) // 2}H", data))
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+    return ~total & 0xFFFF
+
+
+class Traffic:
+    """The packets of a capture, in the order sent, 10 ms apart. tcp(), udp() and ping() add them."""
+
+    def __init__(self):
+        self.frames = []   # (microseconds since 1970, the packet as it crossed the network)
+        self.clock = 1765670400 * 1_000_000   # 2025-12-14 00:00 UTC
+        self.ident = 1
+
+    def _ip(self, source, destination, protocol, payload):
+        """An Ethernet frame holding an IP packet: IPv6 when the addresses are, else IPv4."""
+        ends = ipaddress.ip_address(source).packed + ipaddress.ip_address(destination).packed
+        if ":" in source:
+            frame = b"\x86\xdd" + struct.pack("!IHBB", 0x60000000, len(payload), protocol, 64) + ends
+        else:
+            header = struct.pack("!BBHHHBBH", 0x45, 0, 20 + len(payload), self.ident, 0x4000, 64, protocol, 0) + ends
+            frame = b"\x08\x00" + header[:10] + struct.pack("!H", _internet_checksum(header)) + header[12:]
+        self.clock += 10_000
+        self.ident += 1
+        self.frames.append((self.clock, b"\x02\x00\x00\x00\x00\x01\x02\x00\x00\x00\x00\x02" + frame + payload))
+
+    @staticmethod
+    def _pseudo(source, destination, protocol, length):
+        """What a TCP or UDP checksum covers besides the segment: the addresses, the protocol, the length."""
+        ends = ipaddress.ip_address(source).packed + ipaddress.ip_address(destination).packed
+        return ends + (struct.pack("!I3xB", length, protocol) if ":" in source else struct.pack("!xBH", protocol, length))
+
+    def _segment(self, source, destination, ports, numbers, flags, data=b""):
+        header = struct.pack("!HHIIBBHHH", *ports, *numbers, 5 << 4, flags, 65535, 0, 0)
+        total = _internet_checksum(self._pseudo(source, destination, 6, 20 + len(data)) + header + data)
+        self._ip(source, destination, 6, header[:16] + struct.pack("!H", total) + header[18:] + data)
+
+    def tcp(self, client, server, exchanges=(), refused=False):
+        """A TCP conversation between client and server, each (address, port): the handshake, then each
+        exchange (">" from the client or "<" from the server, the data) acknowledged by the other
+        end, then both ends closing. refused: the server answers the first packet with a reset."""
+        (near, near_port), (far, far_port) = client, server
+        out, back = (near_port, far_port), (far_port, near_port)
+        mine, theirs = 1000, 5000
+        self._segment(near, far, out, (mine, 0), SYN)
+        if refused:
+            self._segment(far, near, back, (0, mine + 1), RST | ACK)
+            return
+        self._segment(far, near, back, (theirs, mine + 1), SYN | ACK)
+        mine, theirs = mine + 1, theirs + 1
+        self._segment(near, far, out, (mine, theirs), ACK)
+        for way, data in exchanges:
+            if way == ">":
+                self._segment(near, far, out, (mine, theirs), PSH | ACK, data)
+                mine += len(data)
+                self._segment(far, near, back, (theirs, mine), ACK)
+            else:
+                self._segment(far, near, back, (theirs, mine), PSH | ACK, data)
+                theirs += len(data)
+                self._segment(near, far, out, (mine, theirs), ACK)
+        self._segment(near, far, out, (mine, theirs), FIN | ACK)
+        self._segment(far, near, back, (theirs, mine + 1), FIN | ACK)
+        self._segment(near, far, out, (mine + 1, theirs + 1), ACK)
+
+    def udp(self, source, destination, datagrams):
+        """UDP datagrams from source to destination, each (address, port)."""
+        (near, near_port), (far, far_port) = source, destination
+        for data in datagrams:
+            header = struct.pack("!HHHH", near_port, far_port, 8 + len(data), 0)
+            total = _internet_checksum(self._pseudo(near, far, 17, 8 + len(data)) + header + data) or 0xFFFF
+            self._ip(near, far, 17, header[:6] + struct.pack("!H", total) + data)
+
+    def ping(self, source, destination, number, data):
+        """An ICMP echo request (a ping) carrying data."""
+        body = struct.pack("!BBHHH", 8, 0, 0, 0x5050, number) + data
+        self._ip(source, destination, 1, body[:2] + struct.pack("!H", _internet_checksum(body)) + body[4:])
+
+
+def pcap_bytes(traffic):
+    """The classic pcap format: a 24-byte header (version 2.4, Ethernet), then each packet after 16
+    bytes giving its time and length."""
+    packets = [struct.pack("<IIII", when // 1_000_000, when % 1_000_000, len(frame), len(frame)) + frame
+               for when, frame in traffic.frames]
+    return struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1) + b"".join(packets)
+
+
+def _pcapng_block(kind, body):
+    """A pcapng block: its type and length, the body padded to 4 bytes, its length again."""
+    body += b"\x00" * (-len(body) % 4)
+    return struct.pack("<II", kind, 12 + len(body)) + body + struct.pack("<I", 12 + len(body))
+
+
+def pcapng_bytes(traffic):
+    """The pcapng format Wireshark saves in: a section header, one Ethernet interface, then each packet
+    in an enhanced packet block, its time in microseconds."""
+    blocks = [_pcapng_block(0x0A0D0D0A, struct.pack("<IHHq", 0x1A2B3C4D, 1, 0, -1)),
+              _pcapng_block(0x00000001, struct.pack("<HHI", 1, 0, 65535))]
+    blocks += [_pcapng_block(0x00000006, struct.pack("<IIIII", 0, when >> 32, when & 0xFFFFFFFF, len(frame), len(frame))
+                             + frame) for when, frame in traffic.frames]
+    return b"".join(blocks)
+
+
+def dns_query(name, number):
+    """A DNS question: what is the address of `name`?"""
+    labels = b"".join(bytes([len(label)]) + label.encode() for label in name.split(".")) + b"\x00"
+    return struct.pack("!HHHHHH", number, 0x0100, 1, 0, 0, 0) + labels + struct.pack("!HH", 1, 1)
+
+
+def tls_records():
+    """The start of a TLS conversation: the client's hello, then two records of encrypted data."""
+    hello = b"\x03\x03" + noise(32) + b"\x00" + b"\x00\x02\x13\x01" + b"\x01\x00" + b"\x00\x00"
+    hello = b"\x01" + len(hello).to_bytes(3, "big") + hello
+    sealed = [b"\x17\x03\x03" + struct.pack("!H", size) + noise(size) for size in (64, 48)]
+    return [(">", b"\x16\x03\x01" + struct.pack("!H", len(hello)) + hello), ("<", sealed[0]), (">", sealed[1])]
+
+
+def http_download():
+    """A GET answered with a gzip-compressed note, the compressed note split over two packets."""
+    body = gzip.compress(b"the note says: sample{sent_over_http}\n", mtime=0)
+    answer = (b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: "
+              + str(len(body)).encode() + b"\r\n\r\n" + body)
+    cut = len(answer) - len(body) // 2
+    return [(">", b"GET /files/secret.txt HTTP/1.1\r\nHost: 10.0.0.1\r\nUser-Agent: curl/8.5.0\r\n\r\n"),
+            ("<", answer[:cut]), ("<", answer[cut:])]
+
+
+def captured_traffic():
+    """A capture with every kind of traffic Step 29 handles, and none of its flags whole in one packet."""
+    me = "10.0.0.2"
+    traffic = Traffic()
+    # TCP 0: a flag sent in two packets
+    traffic.tcp((me, 51000), ("10.0.0.9", 4444), [(">", b"hello, here it comes: sample{split_"),
+                                                   (">", b"across_packets}\n"), ("<", b"thanks\n")])
+    # TCP 1: a file downloaded over HTTP, gzip-compressed
+    traffic.tcp((me, 51001), ("10.0.0.1", 80), http_download())
+    # TCP 2: a flag typed over telnet, every letter echoed back by the server
+    typed = [exchange for letter in b"sample{typed_over_telnet}" for exchange in ((">", bytes([letter])),
+                                                                                    ("<", bytes([letter])))]
+    traffic.tcp((me, 51002), ("10.0.0.5", 23), [("<", b"say: ")] + typed)
+    # TCP 3 and 4: a file downloaded over FTP, in two packets
+    traffic.tcp((me, 51003), ("10.0.0.21", 21), [
+        ("<", b"220 ready\r\n"), (">", b"USER alice\r\n"), ("<", b"331 password?\r\n"), (">", b"PASS old pier\r\n"),
+        ("<", b"230 logged in\r\n"), (">", b"PASV\r\n"), ("<", b"227 Entering Passive Mode (10,0,0,21,195,80).\r\n"),
+        (">", b"RETR notes/plan.txt\r\n"), ("<", b"150 Opening data connection\r\n")])
+    traffic.tcp((me, 51004), ("10.0.0.21", 50000), [("<", b"the plan: sample{over_"), ("<", b"ftp}\n")])
+    # UDP 0: a flag sent in two datagrams
+    traffic.udp((me, 40000), ("10.0.0.9", 9999), [b"sample{udp_", b"in_pieces}\n"])
+    # TCP 5: TLS, encrypted: listed, not followed
+    traffic.tcp((me, 51005), ("10.0.0.7", 443), tls_records())
+    # UDP 1 and 2: two DNS lookups, counted; TCP 6: a connection refused, no data
+    for number, name in enumerate(("files.example.com", "update.example.com")):
+        traffic.udp((me, 53000 + number), ("10.0.0.53", 53), [dns_query(name, 7 + number)])
+    traffic.tcp((me, 51006), ("10.0.0.9", 8080), refused=True)
+    # two pings: packets outside any TCP or UDP conversation, counted
+    for number in range(2):
+        traffic.ping(me, "10.0.0.66", number, b"abcdefghijklmnop")
+    return traffic
+
+
+def ipv6_traffic():
+    """A flag sent in two packets over IPv6."""
+    traffic = Traffic()
+    traffic.tcp(("2001:db8::2", 53000), ("2001:db8::9", 7777),
+                [(">", b"over ipv6: sample{six_"), (">", b"in_two}\n"), ("<", b"ok\n")])
+    return traffic
+
+
+SAMPLES += [
+    Sample("capture_traffic.pcapng", pcapng_bytes(captured_traffic()), "network capture (pcapng)", [],
+           "tshark puts every conversation back together and exports the files sent: a flag split over two "
+           "packets, a gzip-compressed file sent over HTTP in two packets, a flag typed over telnet with every "
+           "letter echoed (each end on its own reads straight), a file sent over FTP, a flag in two UDP "
+           "datagrams; TLS is listed, not followed; two DNS lookups, a refused connection and two pings are counted",
+           inside={"tcp0_from_10.0.0.2_51000.txt": ["sample{split_across_packets}"],
+                   "tcp2_from_10.0.0.2_51002.txt": ["sample{typed_over_telnet}"],
+                   "tcp2_from_10.0.0.5_23.txt": ["sample{typed_over_telnet}"],
+                   "udp0_from_10.0.0.2_40000.txt": ["sample{udp_in_pieces}"],
+                   "secret.txt": ["sample{sent_over_http}"],
+                   "notes%2fplan.txt": ["sample{over_ftp}"]}, needs="tshark"),
+    Sample("capture_ipv6.pcap", pcap_bytes(ipv6_traffic()), "network capture (pcap)", [],
+           "a flag split over two packets of an IPv6 conversation, in the classic pcap format",
+           inside={"tcp0_from_2001-db8--2_53000.txt": ["sample{six_in_two}"]}, needs="tshark"),
 ]
 
 
