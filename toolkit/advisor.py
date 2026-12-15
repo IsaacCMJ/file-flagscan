@@ -67,9 +67,18 @@ def flag_found(target, findings, context):
 # check) still suggests.
 ALREADY_DONE_BY = {
     "strings": re.compile(r":\s*strings\b"),
-    "png_chunks": re.compile(r":\s*pngcheck\b"),
+    "pngcheck": re.compile(r":\s*pngcheck\b"),   # the chunk check's entry until pngcheck got a check of its own (Step 27b)
+    "zsteg": re.compile(r":\s*zsteg\b"),   # zsteg -a, in --profile full (Step 27b)
     "archives": re.compile(r":\s*(unzip -l|tar -tf|tar -xf|gzip -dk|bzip2 -dk|xz -dk)\b"),
     "png_size": re.compile(r"size was probably edited"),
+    "steghide": re.compile(r":\s*steghide extract\b"),
+    "exiftool": re.compile(r":\s*exiftool\b"),
+    "binwalk": re.compile(r":\s*binwalk\s+(?!-e\b)"),   # not "binwalk -e", which saves the finds to disk
+    # it lists, copies out and shows the timeline (Step 28b); its own timeline advice, given for a file
+    # system whose times it couldn't read, has the offsets
+    "disk_image": re.compile(r":\s*(fls|icat)\b"),
+    # it follows the conversations and exports the files sent (Step 29); its own advice names those it didn't follow
+    "network_capture": re.compile(r"Follow > TCP Stream|Export Objects"),
 }
 
 

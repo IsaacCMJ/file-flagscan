@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Builds the sample challenge files, each with a known answer.
 
-    python make_samples.py          writes them into samples/
+    python make_samples.py              writes them into samples/
+    python make_samples.py --steghide   makes the steghide samples in stored_samples/ again
+    python make_samples.py --disk       makes the ext4 file systems in stored_samples/ again
 
 Every sample is listed once, in SAMPLES, together with what the tool must say about it.
 The tests read the same list, so a sample and its expected result can't drift apart.
@@ -11,11 +13,14 @@ import base64
 import bz2
 import gzip
 import io
+import ipaddress
 import lzma
+import math
 import random
 import struct
 import sys
 import tarfile
+import wave
 import zipfile
 import zlib
 from dataclasses import dataclass, field
@@ -49,7 +54,7 @@ class Sample:
     how: str = ""             # if set, the "via ..." the report must show for the flag
     readable: list = field(default_factory=list)   # the readable messages it must show, best first
     inside: dict = field(default_factory=dict)     # {name of something found inside it: the flags that must show there}
-    needs: str = ""           # a library the tool needs to get the right answer, e.g. "Pillow"
+    needs: str = ""           # a library or program the tool needs to get the right answer: "Pillow", "steghide"
     profile: str = "quick"    # "full": its flags are only found with --profile full, and a quick scan finds none
 
 
@@ -711,6 +716,18 @@ def jpeg_with_thumbnail(thumbnail):
     return main[:2] + app1 + main[2:]   # after the FF D8 start marker, before the rest
 
 
+def apple_idot(height=16):
+    """Apple's iDOT chunk, 28 bytes, laid out as in a macOS screenshot: how many parts the rows are
+    split into (2, so they can be unpacked side by side), then 12 bytes for each part, which (as
+    people who took screenshots apart worked out) give its first row, its number of rows, and where
+    its pixel data starts, counted from the start of the iDOT chunk. This sample keeps all its pixels
+    in one IDAT chunk, so both parts point at it; neither pngcheck nor flagscan checks where they point.
+    (Until Step 27b this sample's iDOT was 28 zero bytes, which pngcheck rightly calls invalid: a count
+    of 0 parts fits a 4-byte chunk.)"""
+    half = height // 2
+    return struct.pack(">7I", 2, 0, half, 40, half, height - half, 40)   # 40: the iDOT chunk's own length
+
+
 SAMPLES += [
     # Fix 1: a base64 flag far enough down a long log that the old 300-piece limit missed it
     Sample("buried_base64.txt", buried_base64(b"sample{deep_in_the_log}"), "text",
@@ -728,7 +745,7 @@ SAMPLES += [
            "a JPEG carrying a small JPEG thumbnail in its EXIF header, like a camera photo",
            inside={"photo_with_thumb.thumbnail.jpg": []}),
     # Fix 4: PNG chunks real programs write are not called "made-up"
-    Sample("png_apple_idot.png", png_bytes(extra=_png_chunk(b"iDOT", bytes(28))), "PNG image", [],
+    Sample("png_apple_idot.png", png_bytes(extra=_png_chunk(b"iDOT", apple_idot())), "PNG image", [],
            "a PNG with Apple's iDOT chunk (28 bytes), as in every macOS screenshot"),
     Sample("png_bad_idot.png", png_bytes(extra=_png_chunk(b"iDOT", bytes(10))), "PNG image", [],
            "a PNG with an iDOT chunk of the wrong size (10, not 28): still suspicious"),
@@ -1022,6 +1039,905 @@ SAMPLES += [
 ]
 
 
+# Step 26: steghide. These samples can't be made by Python alone: how steghide hides a file (in
+# places picked by the passphrase, compressed and encrypted) lives only in steghide itself. So they
+# were made once with steghide and are kept in git, in stored_samples/. To make them again (needs
+# Pillow, and steghide here or in WSL): python make_samples.py --steghide
+STORED_DIR = Path(__file__).resolve().parent / "stored_samples"
+STEGHIDE_SAMPLES = [   # (file name, passphrase, the hidden file's name, what it holds)
+    ("steghide_empty.jpg", "", "note.txt", b"The flag is sample{no_passphrase_at_all}\n"),
+    ("steghide_passphrase.jpg", "old pier", "flag.txt", b"sample{typed_on_the_command_line}\n"),
+    ("steghide_bitmap.bmp", "", "note.txt", b"The flag is sample{steghide_in_a_bmp}\n"),
+    ("steghide_sound.wav", "", "note.txt", b"The flag is sample{steghide_in_a_wav}\n"),
+]
+
+
+def steghide_covers():
+    """What the steghide samples hide in: a photo-like JPEG (made with Pillow: the hand-made JPEG
+    skeletons above hold no real picture data for steghide to use), a 24-bit BMP and a 16-bit WAV,
+    as {extension: bytes}."""
+    from PIL import Image
+    grain = random.Random(26)   # its own seed, so the noise in every other sample stays the same
+    width, height = 160, 120
+    photo = Image.new("RGB", (width, height))
+    photo.putdata([(x * 255 // width, y * 255 // height, grain.randrange(96, 160))
+                   for y in range(height) for x in range(width)])
+    picture = io.BytesIO()
+    photo.save(picture, "JPEG", quality=90)
+    bitmap = bmp_from_pixels(64, 48, bytes(grain.randrange(256) for _ in range(64 * 48 * 3)))
+    sound = io.BytesIO()
+    with wave.open(sound, "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)   # 16-bit samples
+        writer.setframerate(8000)
+        writer.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(i / 8)) + grain.randrange(-200, 200))
+                                    for i in range(4000)))   # half a second of a hissing tone
+    return {"jpg": picture.getvalue(), "bmp": bitmap, "wav": sound.getvalue()}
+
+
+def remake_steghide_samples():
+    """Hide each note with steghide and write the results into stored_samples/."""
+    from toolkit import tools
+    covers = steghide_covers()
+    STORED_DIR.mkdir(exist_ok=True)
+    for name, passphrase, hidden_name, hidden in STEGHIDE_SAMPLES:
+        extension = name.rsplit(".", 1)[1]
+        cover, stego = f"cover.{extension}", f"stego.{extension}"
+        result = tools.run("steghide", ["embed", "-cf", cover, "-ef", hidden_name, "-sf", stego, "-p", passphrase,
+                                        "-f", "-q"], {cover: covers[extension], hidden_name: hidden})
+        if not result.ran:
+            sys.exit("steghide isn't installed, here or in WSL. To install it in Ubuntu: sudo apt install steghide")
+        if result.code != 0 or stego not in result.files:
+            sys.exit(f"steghide couldn't hide {hidden_name} in {name}: {result.output.strip()}")
+        (STORED_DIR / name).write_bytes(result.files[stego])
+        print(f"{name}: {hidden_name} hidden with {repr(passphrase) if passphrase else 'an empty passphrase'}")
+
+
+def stored(name):
+    """The bytes of a sample kept in stored_samples/."""
+    return (STORED_DIR / name).read_bytes()
+
+
+SAMPLES += [
+    Sample("steghide_empty.jpg", stored("steghide_empty.jpg"), "JPEG image", [],
+           "a note hidden with steghide and an empty passphrase: scanned, and saved beside the picture",
+           inside={"steghide_empty.steghide.note.txt": ["sample{no_passphrase_at_all}"]}, needs="steghide"),
+    Sample("steghide_passphrase.jpg", stored("steghide_passphrase.jpg"), "JPEG image", [],
+           'hidden with the passphrase "old pier": nothing comes out until it is typed with --passphrase',
+           needs="steghide"),
+    Sample("steghide_bitmap.bmp", stored("steghide_bitmap.bmp"), "BMP image", [], "a note hidden with steghide in a BMP",
+           inside={"steghide_bitmap.steghide.note.txt": ["sample{steghide_in_a_bmp}"]}, needs="steghide"),
+    Sample("steghide_sound.wav", stored("steghide_sound.wav"), "WAV audio", [], "a note hidden with steghide in a WAV",
+           inside={"steghide_sound.steghide.note.txt": ["sample{steghide_in_a_wav}"]}, needs="steghide"),
+]
+
+
+# Step 26b: passphrase clues. Each of these is the "old pier" steghide sample above with the
+# passphrase left somewhere the scan already reads -- a comment, an EXIF field -- so the clue
+# check finds it and steghide opens the file with no passphrase typed. Built in Python from the
+# stored sample (no new stored files): steghide reads the hidden file by content, so adding a
+# segment leaves it untouched. The flag that comes out is steghide_passphrase.jpg's own.
+CLUE_FLAG = "sample{typed_on_the_command_line}"   # what the "old pier" sample hides, now reached by a clue
+
+
+def with_segment(jpeg, segment):
+    """The JPEG with one more segment right after its start marker (FF D8)."""
+    return jpeg[:2] + segment + jpeg[2:]
+
+
+def exif_app1(ifd0):
+    """An APP1 Exif segment carrying the given IFD0 fields, to drop into a JPEG."""
+    return jpeg_segment(0xE1, b"Exif\x00\x00" + exif_bytes(ifd0))
+
+
+SAMPLES += [
+    Sample("steghide_clue_comment.jpg",
+           with_segment(stored("steghide_passphrase.jpg"), jpeg_segment(0xFE, b"the passphrase is old pier")),
+           "JPEG image", [], 'the steghide passphrase written in a JPEG comment ("the passphrase is old pier"): '
+           "the clue check reads it out, so steghide opens the file with nothing typed", needs="steghide",
+           inside={"steghide_clue_comment.steghide.flag.txt": [CLUE_FLAG]}),
+    Sample("steghide_clue_artist.jpg",
+           with_segment(stored("steghide_passphrase.jpg"), exif_app1([(0x013B, 2, "old pier")])),
+           "JPEG image", [], "the passphrase in the EXIF Artist field, a place a person writes by hand",
+           needs="steghide", inside={"steghide_clue_artist.steghide.flag.txt": [CLUE_FLAG]}),
+]
+
+
+# Step 27: outside tools. exiftool reads metadata flagscan's own reader skips (an IPTC caption in
+# a JPEG, a PDF's document information) and undoes a text's own escaping (HTML's &#...;); binwalk
+# knows file signatures the hidden-files check doesn't (a bzip2 stream, in the middle of other
+# data or stuck on after a gzip). All are made here in Python: no stored files.
+def iptc_segment(caption):
+    """A JPEG APP13 segment the way Photoshop writes one: "Photoshop 3.0", then one image resource
+    ("8BIM", number 0x0404, no name) holding IPTC data: the record version (dataset 2:00), then a
+    caption (dataset 2:120, which exiftool calls Caption-Abstract)."""
+    def dataset(number, value):
+        return b"\x1c\x02" + bytes([number]) + struct.pack(">H", len(value)) + value
+    iptc = dataset(0, b"\x00\x04") + dataset(120, caption)
+    resource = b"8BIM" + struct.pack(">H", 0x0404) + b"\x00\x00" + struct.pack(">I", len(iptc)) + iptc
+    return jpeg_segment(0xED, b"Photoshop 3.0\x00" + resource + b"\x00" * (len(iptc) % 2))   # padded to even
+
+
+def pdf_with_info(info):
+    """A small, valid PDF (a catalog and an empty page list) whose document information dictionary
+    is `info`, with a correct cross-reference table, so exiftool reads it without a warning."""
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [] /Count 0 >>", info]
+    data, offsets = b"%PDF-1.4\n", []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(data))
+        data += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+    table = len(data)
+    data += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    data += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    return data + b"trailer\n<< /Size %d /Root 1 0 R /Info 3 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, table)
+
+
+def pdf_text(text):
+    """A PDF text string the way many PDF writers store one: UTF-16 (big-endian, with the FE FF
+    mark) written out as hex. The flag's letters never appear in the file as plain bytes."""
+    return b"<FEFF" + text.encode("utf-16-be").hex().upper().encode() + b">"
+
+
+BZIP2_NOTE = b"a note squeezed with bzip2: sample{bzip2_in_the_middle}\n"
+# An HTML page whose description starts its flag with "&#115;" (the letter s written as a character
+# reference), so the flag's prefix never appears in the file as plain text.
+HTML_ENTITY_PAGE = (b'<!DOCTYPE html>\n<html>\n<head>\n<title>Club notes</title>\n'
+                    b'<meta name="description" content="&#115;ample{html_entity_in_the_description}">\n'
+                    b'</head>\n<body><p>Nothing to see here.</p></body>\n</html>\n')
+GZIP_COVER = gzip.compress(b"a cover note: nothing to see here\n", mtime=0)
+BZIP2_AFTER_NOTE = b"a note stuck on after the gzip: sample{bzip2_after_the_gzip}\n"
+
+SAMPLES += [
+    Sample("iptc_caption.jpg", with_segment(jpeg_bytes(), iptc_segment(b"sample{in_the_iptc_caption}")),
+           "JPEG image", ["sample{in_the_iptc_caption}"],
+           "a flag in the IPTC caption (Photoshop's APP13 segment), which flagscan's own metadata reader skips: "
+           "exiftool lists it (the flag itself is plain text, so the flag search finds it too)"),
+    Sample("pdf_author.pdf", pdf_with_info(b"<< /Title (Meeting notes) /Author " + pdf_text("sample{pdf_author_field}")
+                                           + b" >>"),
+           "PDF document", ["sample{pdf_author_field}"],
+           "a flag in a PDF's Author field, stored as UTF-16 in hex: only exiftool reads it", needs="exiftool"),
+    Sample("bzip2_inside.dat", unreadable(400) + bz2.compress(BZIP2_NOTE * 3) + unreadable(200), "unknown data", [],
+           "a bzip2 stream in the middle of other data: hidden-files doesn't know the bzip2 signature, binwalk does",
+           inside={"bzip2_inside_binwalk_0x190": ["sample{bzip2_in_the_middle}"]}, needs="binwalk"),
+    Sample("html_entity.html", HTML_ENTITY_PAGE, "text", ["sample{html_entity_in_the_description}"],
+           "a flag in an HTML page's description, its first letter written as &#115;: exiftool undoes the escaping",
+           how="exiftool", needs="exiftool"),
+    Sample("bzip2_after_gzip.gz", GZIP_COVER + bz2.compress(BZIP2_AFTER_NOTE), "gzip archive", [],
+           "a bzip2 stream stuck on after a gzip stream: the archives check unpacks only the gzip, binwalk finds "
+           "the rest (where the gzip ends is worked out, so the bzip2 doesn't count as inside it)",
+           inside={f"bzip2_after_gzip_binwalk_0x{len(GZIP_COVER):x}": ["sample{bzip2_after_the_gzip}"]},
+           needs="binwalk"),
+]
+
+
+# Step 28: disk images. A FAT file system and the partition tables around it are simple enough to
+# build here, byte by byte, the way DOS and Windows lay them out. An ext4 file system is not: it was
+# made once with Linux's own mke2fs and debugfs and is kept in stored_samples/ (python make_samples.py
+# --disk makes it again, with mke2fs and debugfs here or in WSL). Reading any of them needs Sleuth Kit.
+SECTOR = 512
+
+
+def _fat_short_name(long_name, taken):
+    """The 8.3 name DOS gives a file (NOTES.TXT, or SAMPLE~1.TXT when the long name doesn't fit)."""
+    stem, dot, extension = long_name.upper().rpartition(".")
+    if not dot:
+        stem, extension = long_name.upper(), ""
+    keep = lambda text, most: "".join(char for char in text if char.isascii() and char.isalnum())[:most]
+    short_stem, short_extension = keep(stem, 8) or "FILE", keep(extension, 3)
+    if (short_stem + ("." + short_extension if short_extension else "")) != long_name.upper() or \
+            (short_stem, short_extension) in taken:
+        number = 1
+        while (f"{short_stem[:6]}~{number}", short_extension) in taken:
+            number += 1
+        short_stem = f"{short_stem[:6]}~{number}"
+    taken.add((short_stem, short_extension))
+    return short_stem.ljust(8).encode("ascii") + short_extension.ljust(3).encode("ascii")
+
+
+def _fat_checksum(short):
+    total = 0
+    for byte in short:
+        total = (((total & 1) << 7) + (total >> 1) + byte) & 0xFF
+    return total
+
+
+def _fat_long_name(long_name, short):
+    """The long-name entries that come before a file's 8.3 entry, last part first. Each holds 13
+    characters of the name in UTF-16, in three pieces (5, 6 and 2 characters)."""
+    units = list(struct.unpack(f"<{len(long_name)}H", long_name.encode("utf-16-le"))) + [0]
+    units += [0xFFFF] * (-len(units) % 13)
+    parts = [units[i:i + 13] for i in range(0, len(units), 13)]
+    entries = [struct.pack("<B5HBBB6HH2H", number | (0x40 if number == len(parts) else 0), *part[:5], 0x0F, 0,
+                           _fat_checksum(short), *part[5:11], 0, *part[11:13])
+               for number, part in enumerate(parts, 1)]
+    return entries[::-1]
+
+
+def fat12_image(files, deleted=(), label="SAMPLES", hidden_sectors=0):
+    """A 360 KB FAT12 file system holding the files ({path: bytes}; folders are made as needed), each
+    with a long name. The paths in `deleted` are then deleted the way DOS and Windows do it: the first
+    byte of each of their directory entries becomes E5 and their clusters are freed in the FAT, but
+    their bytes stay where they were."""
+    total, per_cluster, reserved, copies, roots, per_fat, media = 720, 2, 1, 2, 112, 2, 0xFD
+    cluster_bytes = per_cluster * SECTOR
+    data_start = reserved + copies * per_fat + roots * 32 // SECTOR
+    image = bytearray(total * SECTOR)
+    fat = [0] * ((total - data_start) // per_cluster + 2)
+    fat[0], fat[1] = 0xF00 | media, 0xFFF
+    date, time = ((2026 - 1980) << 9) | (12 << 5) | 7, (10 << 11) | (30 << 5)   # 2026-12-07 10:30
+    folders, taken = {"": []}, {"": set()}
+
+    def add(path, data, is_folder=False):
+        parent, _, name = path.rpartition("/")
+        if parent not in folders:
+            add(parent, b"", is_folder=True)
+        folders[parent].append((path, name, _fat_short_name(name, taken[parent]), data, is_folder))
+        if is_folder:
+            folders[path], taken[path] = [], set()
+
+    for path, data in files.items():
+        add(path, data)
+
+    clusters, chains, entries_at, free = {}, {}, {}, [2]
+
+    def allocate(path, size):   # one piece, so a deleted file can come back
+        count = -(-size // cluster_bytes)
+        chain = list(range(free[0], free[0] + count))
+        for here, after in zip(chain, chain[1:] + [0xFFF]):
+            fat[here] = after
+        free[0] += count
+        clusters[path], chains[path] = (chain[0] if chain else 0), chain
+
+    def folder_size(path):
+        return 64 + sum(32 * (len(_fat_long_name(name, short)) + 1) for _, name, short, _, _ in folders[path])
+
+    def place(folder):
+        for path, _, _, data, is_folder in folders[folder]:
+            allocate(path, folder_size(path) if is_folder else len(data))
+            if is_folder:
+                place(path)
+
+    def entry(short, attributes, first, size):
+        return struct.pack("<11sBBBHHHHHHHI", short, attributes, 0, 0, time, date, date, 0, time, date, first, size)
+
+    def write(folder, at, parent):
+        if folder:   # every folder but the top one starts with "." and ".."
+            image[at:at + 64] = entry(b".          ", 0x10, clusters[folder], 0) + entry(b"..         ", 0x10, parent, 0)
+            at += 64
+        for path, name, short, data, is_folder in folders[folder]:
+            records = _fat_long_name(name, short) + [entry(short, 0x10 if is_folder else 0x20, clusters[path],
+                                                           0 if is_folder else len(data))]
+            entries_at[path] = [at + 32 * number for number in range(len(records))]
+            for record in records:
+                image[at:at + 32] = record
+                at += 32
+            start = (data_start + (clusters[path] - 2) * per_cluster) * SECTOR
+            if is_folder:
+                write(path, start, clusters[folder] if folder else 0)
+            elif data:
+                image[start:start + len(data)] = data
+
+    place("")
+    write("", (reserved + copies * per_fat) * SECTOR, 0)
+    for path in deleted:
+        for at in entries_at[path]:
+            image[at] = 0xE5
+        for cluster in chains[path]:
+            fat[cluster] = 0
+    table = bytearray(per_fat * SECTOR)
+    for number, value in enumerate(fat):   # FAT12: two 12-bit numbers in every three bytes
+        at = number * 3 // 2
+        word = struct.unpack_from("<H", table, at)[0]
+        struct.pack_into("<H", table, at, (word & 0xF000) | value if number % 2 == 0 else (word & 0x000F) | (value << 4))
+    for copy in range(copies):
+        start = (reserved + copy * per_fat) * SECTOR
+        image[start:start + len(table)] = table
+    boot = struct.pack("<3s8sHBHBHHBHHHIIBBBI11s8s", b"\xeb\x3c\x90", b"MSDOS5.0", SECTOR, per_cluster, reserved, copies,
+                       roots, total, media, per_fat, 9, 2, hidden_sectors, 0, 0, 0, 0x29, 0x20261207,
+                       label.ljust(11)[:11].encode("ascii"), b"FAT12   ")
+    image[:len(boot)] = boot
+    image[510:512] = b"\x55\xaa"
+    return bytes(image)
+
+
+def mbr_disk(partitions, sectors):
+    """A disk with a DOS (MBR) partition table. Each partition is (first sector, its bytes, type byte)."""
+    disk = bytearray(sectors * SECTOR)
+    for slot, (start, data, kind) in enumerate(partitions):
+        disk[446 + 16 * slot:462 + 16 * slot] = struct.pack("<B3sB3sII", 0x80 if slot == 0 else 0, b"\xfe\xff\xff", kind,
+                                                            b"\xfe\xff\xff", start, -(-len(data) // SECTOR))
+        disk[start * SECTOR:start * SECTOR + len(data)] = data
+    disk[510:512] = b"\x55\xaa"
+    return bytes(disk)
+
+
+BASIC_DATA = "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"   # the GPT type of a Windows data partition
+
+
+def gpt_disk(partitions, sectors, sector_size=SECTOR):
+    """A disk with a GPT partition table, and the protective MBR in front of it that tells old
+    programs the disk is in use. Each partition is (first sector, its bytes, type GUID, name). Newer
+    disks have 4,096-byte sectors; GPT then counts in those."""
+    import uuid
+    disk = bytearray(sectors * sector_size)
+    entries = bytearray(128 * 128)
+    disk_guid = uuid.UUID("20261207-0028-4000-8000-000000000028")
+    for slot, (start, data, kind, name) in enumerate(partitions):
+        last = start + -(-len(data) // sector_size) - 1
+        unique = uuid.UUID(int=disk_guid.int + slot + 1)
+        entries[128 * slot:128 * (slot + 1)] = struct.pack("<16s16sQQQ72s", uuid.UUID(kind).bytes_le, unique.bytes_le,
+                                                            start, last, 0, name.encode("utf-16-le"))
+        disk[start * sector_size:start * sector_size + len(data)] = data
+    last_lba = sectors - 1
+
+    def header(mine, other, entries_at):
+        fields = struct.pack("<8sIIIIQQQQ16sQIII", b"EFI PART", 0x00010000, 92, 0, 0, mine, other, 34, last_lba - 33,
+                             disk_guid.bytes_le, entries_at, 128, 128, zlib.crc32(entries))
+        return fields[:16] + struct.pack("<I", zlib.crc32(fields)) + fields[20:]
+
+    disk[sector_size:sector_size + 92] = header(1, last_lba, 2)   # the table, and its spare copy at the end
+    disk[2 * sector_size:2 * sector_size + len(entries)] = entries
+    disk[(last_lba - 32) * sector_size:(last_lba - 32) * sector_size + len(entries)] = entries
+    disk[last_lba * sector_size:last_lba * sector_size + 92] = header(last_lba, 1, last_lba - 32)
+    disk[446:462] = struct.pack("<B3sB3sII", 0, b"\x00\x02\x00", 0xEE, b"\xff\xff\xff", 1, min(sectors - 1, 0xFFFFFFFF))
+    disk[510:512] = b"\x55\xaa"
+    return bytes(disk)
+
+
+EXT4_FILES = {   # what the stored ext4 file system holds; tmp/gone.txt is then deleted, the way Linux does it
+    "home/kim/notes.txt": b"Reminder for later: sample{read_from_the_partition}\n",
+    "home/kim/.ash_history": b"ls /tmp\ncat /tmp/gone.txt\nrm /tmp/gone.txt\n",
+    "etc/hostname": b"sample-box\n",
+    "tmp/gone.txt": b"sample{wiped_by_linux}\n",
+}
+EXT4_TIME = 1796601600   # 2026-12-07 00:00 UTC, so the stored file system's times don't depend on the day it was made
+# Made in a scratch folder. Linux deletes an ext4 file by freeing its blocks and emptying the list of
+# them in its record (the size goes to 0); debugfs's "rm" only frees them, so the record is emptied by
+# hand after it. The file's bytes stay in their block, where the flag search of the whole image finds them.
+EXT4_SCRIPT = f"""set -e
+find root -exec touch -h -d @{EXT4_TIME} {{}} +
+E2FSPROGS_FAKE_TIME={EXT4_TIME} mke2fs -q -t ext4 -b 1024 -U 20261207-0028-4000-8000-000000000028 -E root_owner=0:0 \\
+    -d root -F fs.img 1M
+inode=$(debugfs -R "stat /tmp/gone.txt" fs.img 2>/dev/null | awk '/^Inode:/ {{print $2; exit}}')
+debugfs -w -R "rm /tmp/gone.txt" fs.img
+debugfs -w -R "sif <$inode> size 0" fs.img
+for word in 0 1 2 3 4 5; do debugfs -w -R "sif <$inode> block[$word] 0" fs.img; done
+debugfs -w -R "sif <$inode> block[0] 0xF30A" fs.img
+debugfs -w -R "sif <$inode> block[1] 4" fs.img
+"""
+
+
+def _utc(text):
+    """Seconds since 1970 for a time in UTC written "2026-11-30 09:12:03"."""
+    import datetime
+    return int(datetime.datetime.strptime(text, "%Y-%m-%d %H:%M:%S").replace(tzinfo=datetime.timezone.utc).timestamp())
+
+
+# Step 28b: a small Linux system whose times tell a story, for the timeline. It is installed (30 files
+# within minutes, their modified times the days their packages were built, long before), then worked
+# on by hand two days later (5 files: a note, a password change, a key made and deleted, a draft
+# whose folder was deleted with it, the shell history), then started again (2 files rewritten).
+INSTALLED_AT = _utc("2026-11-30 09:12:03")
+FIRST_START = _utc("2026-11-30 09:15:10")
+BY_HAND = _utc("2026-12-02 22:41:07")
+STARTED_AGAIN = _utc("2026-12-04 07:12:44")
+PACKAGES_BUILT = [_utc(day) for day in ("2025-11-20 06:00:00", "2026-03-30 12:50:24", "2026-05-12 08:31:00",
+                                        "2026-07-01 17:05:42")]
+PROGRAMS = ["bin/busybox", "bin/sh", "sbin/apk", "sbin/init", "lib/ld-musl-x86_64.so.1", "lib/libc.musl-x86_64.so.1",
+            "lib/libz.so.1", "lib/libcrypto.so.3", "lib/libssl.so.3", "usr/bin/ssh", "usr/bin/scp", "usr/bin/sftp",
+            "usr/bin/wget", "usr/bin/zip", "usr/bin/unzip", "usr/bin/less", "usr/bin/nano", "usr/bin/vim",
+            "usr/bin/head", "usr/sbin/sshd", "usr/sbin/crond", "usr/lib/libpcre2-8.so.0", "usr/lib/libncursesw.so.6",
+            "usr/lib/libbz2.so.1"]
+ACTIVITY_LOG = b"""Nov 30 09:15:10 activity-box syslog.info syslogd started: BusyBox v1.37.0
+Nov 30 09:15:10 activity-box kern.notice kernel: Linux version 6.12.1-0-virt (buildozer@build-3-21-x86_64)
+Nov 30 09:15:11 activity-box daemon.info init: starting pid 2010, tty '/dev/tty1': '/sbin/getty 38400 tty1'
+Nov 30 09:15:12 activity-box auth.info sshd[2105]: Server listening on 0.0.0.0 port 22.
+Nov 30 09:15:12 activity-box cron.info crond[2120]: crond (busybox 1.37.0) started, log level 8
+Dec  2 22:00:00 activity-box cron.info crond[2120]: USER root pid 2290 cmd run-parts /etc/periodic/15min
+Dec  2 22:40:58 activity-box authpriv.notice login[2071]: root login on 'tty1'
+Dec  2 22:41:30 activity-box authpriv.notice passwd[2301]: password for root changed by root
+Dec  2 22:44:03 activity-box auth.info sshd[2310]: Accepted password for root from 10.0.2.2 port 51644 ssh2
+Dec  2 22:46:10 activity-box auth.info sshd[2320]: Failed password for invalid user admin from 10.0.2.2 port 51650 ssh2
+Dec  2 22:48:10 activity-box auth.info sshd[2310]: Disconnected from user root 10.0.2.2 port 51644
+Dec  4 07:12:46 activity-box syslog.info syslogd started: BusyBox v1.37.0
+Dec  4 07:12:46 activity-box kern.notice kernel: Linux version 6.12.1-0-virt (buildozer@build-3-21-x86_64)
+Dec  4 07:12:47 activity-box auth.info sshd[2104]: Server listening on 0.0.0.0 port 22.
+"""
+ACTIVITY_HISTORY = b"""vi notes.txt
+passwd
+head -c 32 /dev/urandom > /tmp/key.bin
+mkdir /tmp/old
+vi /tmp/old/draft.txt
+rm -r /tmp/old
+rm /tmp/key.bin
+exit
+"""
+# every file: (its bytes, when it was created, when it last changed, when it was last modified). The
+# programs all hold the same bytes, so a scan reads them once.
+ACTIVITY_FILES = {
+    **{path: (b"a program of the sample system\n", INSTALLED_AT + 5 * number, INSTALLED_AT + 5 * number,
+              PACKAGES_BUILT[number % 4]) for number, path in enumerate(PROGRAMS)},
+    "etc/hostname": (b"activity-box\n", INSTALLED_AT + 130, INSTALLED_AT + 130, INSTALLED_AT + 130),
+    "etc/passwd": (b"root:x:0:0:root:/root:/bin/sh\n", INSTALLED_AT + 131, INSTALLED_AT + 131, INSTALLED_AT + 131),
+    "etc/shadow": (b"root:$6$Ab12$w3HcTuPqRzZ0x9yKdLmNoP:20424:0:::::\n", INSTALLED_AT + 132, BY_HAND + 23, BY_HAND + 23),
+    "etc/resolv.conf": (b"nameserver 10.0.2.3\n", INSTALLED_AT + 133, STARTED_AGAIN, STARTED_AGAIN),
+    "etc/motd": (b"Welcome to the sample system.\n", INSTALLED_AT + 134, INSTALLED_AT + 134, INSTALLED_AT + 134),
+    "var/log/messages": (ACTIVITY_LOG, FIRST_START, STARTED_AGAIN + 3, STARTED_AGAIN + 3),
+    "root/notes.txt": (b"Note to self: sample{changed_apart_from_the_rest}\n", BY_HAND, BY_HAND, BY_HAND),
+    "root/.ash_history": (ACTIVITY_HISTORY, BY_HAND, BY_HAND + 408, BY_HAND + 408),
+    "tmp/key.bin": (bytes.fromhex("9f2c71d0a4e85b36c1f07e92d4ab6318e05c27f9b14d8a63f2e9c05b7a1d4e68"), BY_HAND + 133,
+                    BY_HAND + 404, BY_HAND + 133),   # deleted at its changed time, the way Linux does it
+    "tmp/old/draft.txt": (b"First draft: sample{its_name_is_gone}\n", BY_HAND + 178, BY_HAND + 323, BY_HAND + 178),
+}
+# every folder: (when it was created, when it last changed); tmp/old is deleted with the draft in it
+ACTIVITY_FOLDERS = {
+    **{folder: (INSTALLED_AT, INSTALLED_AT + 134) for folder in ("bin", "sbin", "lib", "usr", "usr/bin", "usr/sbin",
+                                                           "usr/lib", "etc", "var", "lost+found")},
+    "var/log": (INSTALLED_AT, FIRST_START), "root": (INSTALLED_AT, BY_HAND), "tmp": (INSTALLED_AT, BY_HAND + 404),
+    "tmp/old": (BY_HAND + 173, BY_HAND + 323),
+}
+
+
+def _times(where, created, changed, modified):
+    """debugfs commands that set a record's four times (and their parts of a second, to 0)."""
+    times = {"crtime": created, "ctime": changed, "mtime": modified, "atime": modified}
+    return "".join(f"sif {where} {name} @{when}\nsif {where} {name}_extra 0\n" for name, when in times.items())
+
+
+def activity_script():
+    """The shell script that makes the Step 28b file system from the files in root/. debugfs sets every
+    time, as mke2fs gives files the time it runs; then the key is deleted the way Linux does it (its
+    list of blocks emptied), and the draft's folder is deleted with it, so the draft's name is gone
+    and Sleuth Kit finds only its record (in $OrphanFiles), its blocks still listed there."""
+    by_path = "".join(_times(f"/{path}", created, changed, modified)
+                      for path, (_, created, changed, modified) in ACTIVITY_FILES.items())
+    by_path += "".join(_times(f"/{folder}", created, changed, changed) for folder, (created, changed)
+                       in ACTIVITY_FOLDERS.items() if folder != "tmp/old")
+    by_path += _times("<2>", INSTALLED_AT, INSTALLED_AT + 134, INSTALLED_AT + 134)   # the top folder, /
+    _, key_created, key_gone, _ = ACTIVITY_FILES["tmp/key.bin"]
+    _, draft_created, draft_gone, _ = ACTIVITY_FILES["tmp/old/draft.txt"]
+    old_created, old_gone = ACTIVITY_FOLDERS["tmp/old"]
+    after = (_times("<$key>", key_created, key_gone, key_created) + f"sif <$key> dtime @{key_gone}\n"
+             + _times("<$draft>", draft_created, draft_gone, draft_created) + f"sif <$draft> dtime @{draft_gone}\n"
+             + _times("<$old>", old_created, old_gone, draft_created) + f"sif <$old> dtime @{old_gone}\n"
+             + _times("/tmp", INSTALLED_AT, key_gone, key_gone))
+    wipe = "".join(f'debugfs -w -R "sif <${name}> block[{word}] 0" fs.img\n' for name in ("key", "old")
+                   for word in range(6))
+    return f"""set -e
+find root -exec touch -h -d @{INSTALLED_AT} {{}} +
+E2FSPROGS_FAKE_TIME={INSTALLED_AT} mke2fs -q -t ext4 -b 1024 -U 20261213-0028-4b00-8000-00000000028b -E root_owner=0:0 \\
+    -d root -F fs.img 1M
+number() {{ debugfs -R "stat $1" fs.img 2>/dev/null | awk '/^Inode:/ {{print $2; exit}}'; }}
+key=$(number /tmp/key.bin)
+draft=$(number /tmp/old/draft.txt)
+old=$(number /tmp/old)
+cat > times.txt <<'END'
+{by_path}END
+debugfs -w -f times.txt fs.img
+debugfs -w -R "rm /tmp/key.bin" fs.img
+debugfs -w -R "kill_file <$draft>" fs.img
+debugfs -w -R "unlink /tmp/old/draft.txt" fs.img
+debugfs -w -R "rmdir /tmp/old" fs.img
+{wipe}for name in $key $old; do
+    debugfs -w -R "sif <$name> size 0" fs.img
+    debugfs -w -R "sif <$name> block[0] 0xF30A" fs.img
+    debugfs -w -R "sif <$name> block[1] 4" fs.img
+done
+cat > after.txt <<END
+{after}END
+debugfs -w -f after.txt fs.img
+"""
+
+
+def _make_ext4(files, script, name):
+    """Make an ext4 file system with mke2fs and debugfs (on this system or in WSL) from `files` and the
+    shell `script`, and keep it in stored_samples/ as `name`."""
+    import os
+    import shutil
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="flagscan-ext4-") as folder:
+        for path, data in files.items():
+            (Path(folder) / "root" / path).parent.mkdir(parents=True, exist_ok=True)
+            (Path(folder) / "root" / path).write_bytes(data)
+        (Path(folder) / "make.sh").write_text(script, newline="\n")
+        if shutil.which("mke2fs"):
+            command = ["sh", "make.sh"]
+        elif os.name == "nt" and shutil.which("wsl.exe"):
+            command = ["wsl.exe", "--cd", folder, "-e", "sh", "make.sh"]
+        else:
+            sys.exit("mke2fs isn't installed, here or in WSL. To install it in Ubuntu: sudo apt install e2fsprogs")
+        done = subprocess.run(command, cwd=folder, capture_output=True, text=True)
+        # debugfs names itself on every start ("debugfs 1.47.2 (1-Jan-2025)"), and a 1 MB file system is too
+        # small for mke2fs to give it a journal; any other complaint is a failure
+        complaints = [line for line in done.stderr.splitlines() if line.strip() and not line.startswith("debugfs ")
+                      and line.strip() != "Filesystem too small for a journal"]
+        if done.returncode != 0 or not (Path(folder) / "fs.img").exists() or complaints:
+            sys.exit(f"making the ext4 file system failed: {done.stdout}{done.stderr}")
+        STORED_DIR.mkdir(exist_ok=True)
+        (STORED_DIR / name).write_bytes((Path(folder) / "fs.img").read_bytes())
+
+
+def remake_disk_samples(which=("ext4_files.img", "ext4_activity.img")):
+    """Make the stored ext4 file systems again, with mke2fs and debugfs on this system or in WSL."""
+    if "ext4_files.img" in which:
+        _make_ext4(EXT4_FILES, EXT4_SCRIPT, "ext4_files.img")
+        print("ext4_files.img: made with mke2fs; tmp/gone.txt deleted the way Linux does it")
+    if "ext4_activity.img" in which:
+        _make_ext4({path: data for path, (data, *_) in ACTIVITY_FILES.items()}, activity_script(), "ext4_activity.img")
+        print("ext4_activity.img: made with mke2fs; every time set with debugfs; tmp/key.bin deleted the way Linux "
+              "does it, tmp/old deleted with the draft in it")
+
+
+FAT_FILES = {
+    "notes.txt": b"shopping: milk, eggs, bread\n",
+    "photos/cat.txt": b"a picture of a cat would go here\n",
+    "photos/secret.txt": b"sample{deleted_but_not_gone}\n",
+    "sample{in_a_long_name}.txt": b"the name is the clue\n",
+}
+
+SAMPLES += [
+    Sample("disk_fat.img", fat12_image(FAT_FILES, deleted=["photos/secret.txt"]), "FAT12 file system",
+           ["sample{deleted_but_not_gone}", "sample{in_a_long_name}"],
+           "a FAT file system whose deleted file comes back: it is scanned, and saved beside the image. A flag in a "
+           "long file name is found too (long names are UTF-16, in pieces of 13 letters, so the raw bytes never "
+           "hold it); the deleted file's own text is also in the raw bytes, where the flag search sees it",
+           inside={"secret.txt": ["sample{deleted_but_not_gone}"]}, needs="sleuthkit"),
+    Sample("disk_gpt.img", gpt_disk([(34, fat12_image({"readme.txt": b"sample{found_through_the_gpt}\n"},
+                                                      hidden_sectors=34), BASIC_DATA, "SAMPLES")], 34 + 720 + 34),
+           "disk image (GPT partition table)", ["sample{found_through_the_gpt}"],
+           "a disk with a GPT partition table and one FAT partition: the file in it is scanned",
+           inside={"readme.txt": ["sample{found_through_the_gpt}"]}, needs="sleuthkit"),
+    Sample("disk_mbr_ext4.img", mbr_disk([(63, stored("ext4_files.img"), 0x83)], 63 + 1024 * 1024 // SECTOR),
+           "disk image (DOS partition table)", ["sample{read_from_the_partition}", "sample{wiped_by_linux}"],
+           "a disk with an MBR partition table and one ext4 partition: its files are scanned; a file deleted the way "
+           "Linux does it has its name listed and its contents gone (the flag search of the whole image still finds "
+           "its text, left behind in a free block)",
+           inside={"notes.txt": ["sample{read_from_the_partition}"]}, needs="sleuthkit"),
+]
+
+
+def stored_zlib(data):
+    """zlib data that isn't compressed at all: one "stored" block, holding the bytes as they are.
+
+    The 2-byte zlib header (78 01), a block header byte (01: the last block, stored), the length
+    and its bitwise opposite (2 bytes each, low byte first), the data, then zlib's own checksum of
+    the data (Adler-32, 4 bytes). zlib.compress can give different bytes from one zlib version to
+    the next; these never change, so a sample can change one byte and know what a reader will find.
+    One stored block holds at most 65535 bytes.
+    """
+    return (b"\x78\x01\x01" + struct.pack("<HH", len(data), len(data) ^ 0xFFFF) + data
+            + struct.pack(">I", zlib.adler32(data)))
+
+
+PLAIN_ROWS = b"".join(b"\x00" + bytes([40, 90, 160]) * 16 for _ in range(16))   # png_bytes' 16 rows of one colour
+
+
+def png_around(*chunks):
+    """The PNG magic bytes and png_bytes' header (16 x 16, RGB), then the chunks given, then IEND."""
+    header = struct.pack(">IIBBBBB", 16, 16, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", header) + b"".join(chunks) + _png_chunk(b"IEND", b"")
+
+
+def png_with_broken_pixels():
+    """A byte of the compressed pixel data was changed, and the IDAT chunk's checksum fixed to match.
+
+    The chunk checksum (CRC) fits, so the chunk check sees nothing wrong. But zlib keeps a checksum
+    of its own at the end of the data (Adler-32), and that one no longer matches."""
+    data = bytearray(stored_zlib(PLAIN_ROWS))
+    data[100] ^= 0xFF      # a green value in the second row: a stored block's data starts at byte 7
+    return png_around(_png_chunk(b"IDAT", bytes(data)))
+
+
+def png_with_bad_filter():
+    """Every row starts with filter 7. Only 0 to 4 exist, so no reader knows how to rebuild the rows."""
+    rows = b"".join(b"\x07" + bytes([40, 90, 160]) * 16 for _ in range(16))
+    return png_around(_png_chunk(b"IDAT", stored_zlib(rows)))
+
+
+def png_with_idat_apart():
+    """The pixel data split over two IDAT chunks with a text chunk between them. PNG says the IDATs
+    must come one after another; the picture still opens, so only a checker notices."""
+    data = stored_zlib(PLAIN_ROWS)
+    return png_around(_png_chunk(b"IDAT", data[:400]), text_chunk(b"Comment", b"put between the pixel chunks"),
+                      _png_chunk(b"IDAT", data[400:]))
+
+
+# Step 27b: damage that only pngcheck reports (the pngcheck tests check its warnings)
+SAMPLES += [
+    Sample("png_broken_pixels.png", png_with_broken_pixels(), "PNG image", [],
+           "a byte of the compressed pixels was changed and the chunk checksum fixed, so only zlib's own "
+           "checksum shows it: pngcheck reports the damage"),
+    Sample("png_bad_filter.png", png_with_bad_filter(), "PNG image", [],
+           "every row of pixels starts with a filter number that doesn't exist: pngcheck reports it"),
+    Sample("png_idat_apart.png", png_with_idat_apart(), "PNG image", [],
+           "a text chunk sits between the two IDAT chunks, where PNG doesn't allow one: pngcheck reports it"),
+    Sample("png_odd_idot.png", png_bytes(extra=_png_chunk(b"iDOT", bytes(range(200, 228)))), "PNG image", [],
+           "an iDOT chunk of Apple's size (28 bytes) holding other data: the chunk check trusts the size, "
+           "pngcheck reads the count at its start and reports that the size doesn't fit it"),
+]
+
+
+def primes_below(limit):
+    """The prime numbers below `limit`, by the sieve of Eratosthenes: cross out every multiple of
+    each number still standing, and what is left is prime."""
+    standing = bytearray([1]) * limit
+    standing[:2] = b"\x00\x00"   # 0 and 1 aren't prime
+    for number in range(2, int(limit ** 0.5) + 1):
+        if standing[number]:
+            standing[number * number::number] = bytes(len(range(number * number, limit, number)))
+    return [number for number in range(limit) if standing[number]]
+
+
+def hide_at_prime_pixels(values, width, height, message):
+    """Hide a message the way zsteg's b1,rgb,lsb,xy,prime reads it: in bit 0 of red, green and blue,
+    the first bit at the top of each byte, but only at the pixels whose number (0 is the top-left,
+    counting row by row) is a prime: 2, 3, 5, 7, 11... Written bit by bit, sharing nothing with zsteg."""
+    values = bytearray(values)
+    stream = "".join(f"{byte:08b}" for byte in message)
+    places = [pixel * 3 + channel for pixel in primes_below(width * height) for channel in range(3)]
+    if len(stream) > len(places):
+        raise ValueError(f"the message needs {len(stream)} bits but the prime pixels only have {len(places)}")
+    for place, bit in zip(places, stream):
+        values[place] = (values[place] & 0xFE) | int(bit)
+    return bytes(values)
+
+
+_NOTE_WORDS = ("the old pier was quiet at dawn and boats rocked in grey water while gulls called over the nets "
+               "a man in a red coat walked past the harbour wall with his dog that ran ahead to the end of the "
+               "jetty where one lamp still burned from the night before as fishermen mended ropes and talked "
+               "about weather prices tides engines and the long winter ahead").split()
+
+
+def long_note(flag):
+    """About 2,000 characters of plain words in a shuffled order, then the flag: zlib packs it into
+    more than 256 bytes, more than zsteg shows of a reading, so the whole reading must be copied out."""
+    chooser = random.Random(27)   # its own seed: the words are the same on every run
+    return " ".join(chooser.choice(_NOTE_WORDS) for _ in range(400)).encode() + b". The flag is " + flag + b"\n"
+
+
+_SHORT_NOTE = zlib.compress(b"the key is under the mat: sample{zlib_after_its_length}\n", 9)
+_PRIME_ZIP = zip_bytes({"prime_note.txt": squeezed(b"sample{a_zip_at_the_prime_pixels}")}, zipfile.ZIP_DEFLATED)
+
+# Step 27b: pixel data only zsteg reads. zsteg runs only with --profile full, so these say profile="full".
+SAMPLES += [
+    Sample("zsteg_prime.png", png_from_pixels(32, 32, hide_at_prime_pixels(busy_pixels(32, 32), 32, 32,
+                                                                           b"sample{only_at_the_prime_pixels}\x00")),
+           "PNG image", ["sample{only_at_the_prime_pixels}"],
+           "a flag in the last bits of only the prime-numbered pixels (2, 3, 5, 7...): zsteg reads those, "
+           "flagscan's pixel checks don't", "zsteg", needs="zsteg", profile="full"),
+    Sample("zsteg_zip_prime.png",
+           png_from_pixels(64, 64, hide_at_prime_pixels(busy_pixels(64, 64), 64, 64, _PRIME_ZIP)),
+           "PNG image", [], "a zip in the last bits of the prime-numbered pixels: zsteg names it, and it is copied out "
+           "and opened", inside={"prime_note.txt": ["sample{a_zip_at_the_prime_pixels}"]}, needs="zsteg",
+           profile="full"),
+    Sample("zsteg_zlib.png",
+           png_from_pixels(64, 64, hide_in_low_bits(busy_pixels(64, 64), 64, 64,
+                                                    zlib.compress(long_note(b"sample{zlib_packed_in_the_pixels}"), 9))),
+           "PNG image", [], "a long note packed with zlib in the last bits: its packed bytes (about 760) run past the "
+           "256 zsteg shows, so the whole reading is copied out and unpacked",
+           inside={"zsteg_zlib.zsteg_b1_rgb_lsb_xy.txt": ["sample{zlib_packed_in_the_pixels}"]}, needs="zsteg",
+           profile="full"),
+    Sample("zsteg_zlib_offset.png",
+           png_from_pixels(32, 32, hide_in_low_bits(busy_pixels(32, 32), 32, 32,
+                                                    struct.pack(">I", len(_SHORT_NOTE)) + _SHORT_NOTE)),
+           "PNG image", [], "a short note packed with zlib after 4 bytes giving its length: zsteg finds the stream "
+           "4 bytes in and unpacks it itself",
+           inside={"zsteg_zlib_offset.zsteg_b1_rgb_lsb_xy.txt": ["sample{zlib_after_its_length}"]}, needs="zsteg",
+           profile="full"),
+]
+
+# Step 28b: an ext4 file system on its own (no partition table) whose times tell a story: the disk
+# check's timeline points out the two groups apart from the install, shows the shell history and the
+# log's lines about logins, and names the draft whose name is gone (made with debugfs, stored)
+SAMPLES += [
+    Sample("disk_activity.img", stored("ext4_activity.img"), "ext4 file system",
+           ["sample{changed_apart_from_the_rest}", "sample{its_name_is_gone}"],
+           "a small Linux system installed on 2026-11-30, worked on by hand on 2026-12-02, started again on "
+           "2026-12-04: the timeline points out the 5 files of 2026-12-02 and the 2 of 2026-12-04 apart from the 30 "
+           "of the install (the programs' modified times, the days their packages were built, don't count), and "
+           "the report shows the shell history and the log's 4 lines about logins. A draft deleted with its folder "
+           "has no name left: it comes back from $OrphanFiles",
+           inside={"notes.txt": ["sample{changed_apart_from_the_rest}"],
+                   "OrphanFile-36": ["sample{its_name_is_gone}"]}, needs="sleuthkit"),
+]
+
+
+# Step 29: network captures, built packet by packet, so no outside tool is needed and nothing is
+# stored. Each packet is what crossed the network: Ethernet, then IPv4 or IPv6, then TCP or UDP,
+# each with its checksum, then the data; the capture file adds the time each packet was seen.
+SYN, RST, PSH, ACK, FIN = 0x02, 0x04, 0x08, 0x10, 0x01
+
+
+def _internet_checksum(data):
+    """The 16-bit sum that IP, TCP and UDP use as their checksum."""
+    if len(data) % 2:
+        data += b"\x00"
+    total = sum(struct.unpack(f"!{len(data) // 2}H", data))
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+    return ~total & 0xFFFF
+
+
+class Traffic:
+    """The packets of a capture, in the order sent, 10 ms apart. tcp(), udp() and ping() add them."""
+
+    def __init__(self):
+        self.frames = []   # (microseconds since 1970, the packet as it crossed the network)
+        self.clock = 1765670400 * 1_000_000   # 2025-12-14 00:00 UTC
+        self.ident = 1
+
+    def _ip(self, source, destination, protocol, payload):
+        """An Ethernet frame holding an IP packet: IPv6 when the addresses are, else IPv4."""
+        ends = ipaddress.ip_address(source).packed + ipaddress.ip_address(destination).packed
+        if ":" in source:
+            frame = b"\x86\xdd" + struct.pack("!IHBB", 0x60000000, len(payload), protocol, 64) + ends
+        else:
+            header = struct.pack("!BBHHHBBH", 0x45, 0, 20 + len(payload), self.ident, 0x4000, 64, protocol, 0) + ends
+            frame = b"\x08\x00" + header[:10] + struct.pack("!H", _internet_checksum(header)) + header[12:]
+        self.clock += 10_000
+        self.ident += 1
+        self.frames.append((self.clock, b"\x02\x00\x00\x00\x00\x01\x02\x00\x00\x00\x00\x02" + frame + payload))
+
+    @staticmethod
+    def _pseudo(source, destination, protocol, length):
+        """What a TCP or UDP checksum covers besides the segment: the addresses, the protocol, the length."""
+        ends = ipaddress.ip_address(source).packed + ipaddress.ip_address(destination).packed
+        return ends + (struct.pack("!I3xB", length, protocol) if ":" in source else struct.pack("!xBH", protocol, length))
+
+    def _segment(self, source, destination, ports, numbers, flags, data=b""):
+        header = struct.pack("!HHIIBBHHH", *ports, *numbers, 5 << 4, flags, 65535, 0, 0)
+        total = _internet_checksum(self._pseudo(source, destination, 6, 20 + len(data)) + header + data)
+        self._ip(source, destination, 6, header[:16] + struct.pack("!H", total) + header[18:] + data)
+
+    def tcp(self, client, server, exchanges=(), refused=False):
+        """A TCP conversation between client and server, each (address, port): the handshake, then each
+        exchange (">" from the client or "<" from the server, the data) acknowledged by the other
+        end, then both ends closing. refused: the server answers the first packet with a reset."""
+        (near, near_port), (far, far_port) = client, server
+        out, back = (near_port, far_port), (far_port, near_port)
+        mine, theirs = 1000, 5000
+        self._segment(near, far, out, (mine, 0), SYN)
+        if refused:
+            self._segment(far, near, back, (0, mine + 1), RST | ACK)
+            return
+        self._segment(far, near, back, (theirs, mine + 1), SYN | ACK)
+        mine, theirs = mine + 1, theirs + 1
+        self._segment(near, far, out, (mine, theirs), ACK)
+        for way, data in exchanges:
+            if way == ">":
+                self._segment(near, far, out, (mine, theirs), PSH | ACK, data)
+                mine += len(data)
+                self._segment(far, near, back, (theirs, mine), ACK)
+            else:
+                self._segment(far, near, back, (theirs, mine), PSH | ACK, data)
+                theirs += len(data)
+                self._segment(near, far, out, (mine, theirs), ACK)
+        self._segment(near, far, out, (mine, theirs), FIN | ACK)
+        self._segment(far, near, back, (theirs, mine + 1), FIN | ACK)
+        self._segment(near, far, out, (mine + 1, theirs + 1), ACK)
+
+    def udp(self, source, destination, datagrams):
+        """UDP datagrams from source to destination, each (address, port)."""
+        (near, near_port), (far, far_port) = source, destination
+        for data in datagrams:
+            header = struct.pack("!HHHH", near_port, far_port, 8 + len(data), 0)
+            total = _internet_checksum(self._pseudo(near, far, 17, 8 + len(data)) + header + data) or 0xFFFF
+            self._ip(near, far, 17, header[:6] + struct.pack("!H", total) + data)
+
+    def ping(self, source, destination, number, data):
+        """An ICMP echo request (a ping) carrying data."""
+        body = struct.pack("!BBHHH", 8, 0, 0, 0x5050, number) + data
+        self._ip(source, destination, 1, body[:2] + struct.pack("!H", _internet_checksum(body)) + body[4:])
+
+
+def pcap_bytes(traffic):
+    """The classic pcap format: a 24-byte header (version 2.4, Ethernet), then each packet after 16
+    bytes giving its time and length."""
+    packets = [struct.pack("<IIII", when // 1_000_000, when % 1_000_000, len(frame), len(frame)) + frame
+               for when, frame in traffic.frames]
+    return struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1) + b"".join(packets)
+
+
+def _pcapng_block(kind, body):
+    """A pcapng block: its type and length, the body padded to 4 bytes, its length again."""
+    body += b"\x00" * (-len(body) % 4)
+    return struct.pack("<II", kind, 12 + len(body)) + body + struct.pack("<I", 12 + len(body))
+
+
+def pcapng_bytes(traffic):
+    """The pcapng format Wireshark saves in: a section header, one Ethernet interface, then each packet
+    in an enhanced packet block, its time in microseconds."""
+    blocks = [_pcapng_block(0x0A0D0D0A, struct.pack("<IHHq", 0x1A2B3C4D, 1, 0, -1)),
+              _pcapng_block(0x00000001, struct.pack("<HHI", 1, 0, 65535))]
+    blocks += [_pcapng_block(0x00000006, struct.pack("<IIIII", 0, when >> 32, when & 0xFFFFFFFF, len(frame), len(frame))
+                             + frame) for when, frame in traffic.frames]
+    return b"".join(blocks)
+
+
+def dns_query(name, number):
+    """A DNS question: what is the address of `name`?"""
+    labels = b"".join(bytes([len(label)]) + label.encode() for label in name.split(".")) + b"\x00"
+    return struct.pack("!HHHHHH", number, 0x0100, 1, 0, 0, 0) + labels + struct.pack("!HH", 1, 1)
+
+
+def tls_records():
+    """The start of a TLS conversation: the client's hello, then two records of encrypted data."""
+    hello = b"\x03\x03" + noise(32) + b"\x00" + b"\x00\x02\x13\x01" + b"\x01\x00" + b"\x00\x00"
+    hello = b"\x01" + len(hello).to_bytes(3, "big") + hello
+    sealed = [b"\x17\x03\x03" + struct.pack("!H", size) + noise(size) for size in (64, 48)]
+    return [(">", b"\x16\x03\x01" + struct.pack("!H", len(hello)) + hello), ("<", sealed[0]), (">", sealed[1])]
+
+
+def http_download():
+    """A GET answered with a gzip-compressed note, the compressed note split over two packets."""
+    body = gzip.compress(b"the note says: sample{sent_over_http}\n", mtime=0)
+    answer = (b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: "
+              + str(len(body)).encode() + b"\r\n\r\n" + body)
+    cut = len(answer) - len(body) // 2
+    return [(">", b"GET /files/secret.txt HTTP/1.1\r\nHost: 10.0.0.1\r\nUser-Agent: curl/8.5.0\r\n\r\n"),
+            ("<", answer[:cut]), ("<", answer[cut:])]
+
+
+def captured_traffic():
+    """A capture with every kind of traffic Step 29 handles, and none of its flags whole in one packet."""
+    me = "10.0.0.2"
+    traffic = Traffic()
+    # TCP 0: a flag sent in two packets
+    traffic.tcp((me, 51000), ("10.0.0.9", 4444), [(">", b"hello, here it comes: sample{split_"),
+                                                   (">", b"across_packets}\n"), ("<", b"thanks\n")])
+    # TCP 1: a file downloaded over HTTP, gzip-compressed
+    traffic.tcp((me, 51001), ("10.0.0.1", 80), http_download())
+    # TCP 2: a flag typed over telnet, every letter echoed back by the server
+    typed = [exchange for letter in b"sample{typed_over_telnet}" for exchange in ((">", bytes([letter])),
+                                                                                    ("<", bytes([letter])))]
+    traffic.tcp((me, 51002), ("10.0.0.5", 23), [("<", b"say: ")] + typed)
+    # TCP 3 and 4: a file downloaded over FTP, in two packets
+    traffic.tcp((me, 51003), ("10.0.0.21", 21), [
+        ("<", b"220 ready\r\n"), (">", b"USER alice\r\n"), ("<", b"331 password?\r\n"), (">", b"PASS old pier\r\n"),
+        ("<", b"230 logged in\r\n"), (">", b"PASV\r\n"), ("<", b"227 Entering Passive Mode (10,0,0,21,195,80).\r\n"),
+        (">", b"RETR notes/plan.txt\r\n"), ("<", b"150 Opening data connection\r\n")])
+    traffic.tcp((me, 51004), ("10.0.0.21", 50000), [("<", b"the plan: sample{over_"), ("<", b"ftp}\n")])
+    # UDP 0: a flag sent in two datagrams
+    traffic.udp((me, 40000), ("10.0.0.9", 9999), [b"sample{udp_", b"in_pieces}\n"])
+    # TCP 5: TLS, encrypted: listed, not followed
+    traffic.tcp((me, 51005), ("10.0.0.7", 443), tls_records())
+    # UDP 1 and 2: two DNS lookups, counted; TCP 6: a connection refused, no data
+    for number, name in enumerate(("files.example.com", "update.example.com")):
+        traffic.udp((me, 53000 + number), ("10.0.0.53", 53), [dns_query(name, 7 + number)])
+    traffic.tcp((me, 51006), ("10.0.0.9", 8080), refused=True)
+    # two pings: packets outside any TCP or UDP conversation, counted
+    for number in range(2):
+        traffic.ping(me, "10.0.0.66", number, b"abcdefghijklmnop")
+    return traffic
+
+
+def ipv6_traffic():
+    """A flag sent in two packets over IPv6."""
+    traffic = Traffic()
+    traffic.tcp(("2001:db8::2", 53000), ("2001:db8::9", 7777),
+                [(">", b"over ipv6: sample{six_"), (">", b"in_two}\n"), ("<", b"ok\n")])
+    return traffic
+
+
+SAMPLES += [
+    Sample("capture_traffic.pcapng", pcapng_bytes(captured_traffic()), "network capture (pcapng)", [],
+           "tshark puts every conversation back together and exports the files sent: a flag split over two "
+           "packets, a gzip-compressed file sent over HTTP in two packets, a flag typed over telnet with every "
+           "letter echoed (each end on its own reads straight), a file sent over FTP, a flag in two UDP "
+           "datagrams; TLS is listed, not followed; two DNS lookups, a refused connection and two pings are counted",
+           inside={"tcp0_from_10.0.0.2_51000.txt": ["sample{split_across_packets}"],
+                   "tcp2_from_10.0.0.2_51002.txt": ["sample{typed_over_telnet}"],
+                   "tcp2_from_10.0.0.5_23.txt": ["sample{typed_over_telnet}"],
+                   "udp0_from_10.0.0.2_40000.txt": ["sample{udp_in_pieces}"],
+                   "secret.txt": ["sample{sent_over_http}"],
+                   "notes%2fplan.txt": ["sample{over_ftp}"]}, needs="tshark"),
+    Sample("capture_ipv6.pcap", pcap_bytes(ipv6_traffic()), "network capture (pcap)", [],
+           "a flag split over two packets of an IPv6 conversation, in the classic pcap format",
+           inside={"tcp0_from_2001-db8--2_53000.txt": ["sample{six_in_two}"]}, needs="tshark"),
+]
+
+
 def build(folder=SAMPLES_DIR):
     """Write every sample into the folder and return the folder."""
     folder = Path(folder)
@@ -1032,5 +1948,10 @@ def build(folder=SAMPLES_DIR):
 
 
 if __name__ == "__main__":
-    target = build(sys.argv[1] if len(sys.argv) > 1 else SAMPLES_DIR)
-    print(f"{len(SAMPLES)} samples written to {target}")
+    if sys.argv[1:] == ["--steghide"]:
+        remake_steghide_samples()
+    elif sys.argv[1:] == ["--disk"]:
+        remake_disk_samples()
+    else:
+        target = build(sys.argv[1] if len(sys.argv) > 1 else SAMPLES_DIR)
+        print(f"{len(SAMPLES)} samples written to {target}")

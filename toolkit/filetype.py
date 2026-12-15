@@ -1,4 +1,5 @@
 """File type from the first bytes (the "magic bytes"). The file's name plays no part."""
+import struct
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
@@ -33,9 +34,13 @@ EXTENSIONS = {
     "7z": ("7z",), "rar": ("rar",), "tar": ("tar",), "elf": ("elf", "so", "o"), "exe": ("exe", "dll"),
     "sqlite": ("sqlite", "sqlite3", "db"), "wav": ("wav",), "mp3": ("mp3",), "pcap": ("pcap", "pcapng", "cap"),
     "text": ("txt", "md", "csv", "log", "json", "xml", "html", "py", "js", "c"),
+    # .img and .raw are left out: they also name firmware, Android images and camera photos, which
+    # would then be warned about as "not a disk image"
+    "disk": ("dd", "iso"),
 }
 DESCRIPTIONS = {key: description for _, _, key, description in SIGNATURES}
-DESCRIPTIONS.update({"bmp": "BMP image", "wav": "WAV audio", "exe": "Windows program", "text": "text"})
+DESCRIPTIONS.update({"bmp": "BMP image", "wav": "WAV audio", "exe": "Windows program", "text": "text",
+                     "disk": "disk image"})
 
 _READABLE = bytes(range(32, 127)) + b"\t\n\r"
 
@@ -122,6 +127,88 @@ def _special(data):
     return None
 
 
+def _fat(data):
+    """"FAT12/FAT16/FAT32 file system" when the data starts with a FAT boot sector, else None.
+
+    The boot sector's table of numbers (the BPB) must make sense, and it must name itself FAT.
+    Which FAT it is goes by the number of clusters, the way Microsoft's own specification decides."""
+    if data[0] not in (0xEB, 0xE9) or (data[0] == 0xEB and data[2] != 0x90):   # a jump over the table
+        return None
+    per_sector, per_cluster, reserved, copies, roots, total16, media, per_fat16 = struct.unpack_from("<HBHBHHBH", data, 11)
+    if (per_sector not in (512, 1024, 2048, 4096) or per_cluster not in (1, 2, 4, 8, 16, 32, 64, 128) or not reserved
+            or copies not in (1, 2) or media < 0xF0 or not (data[54:57] == b"FAT" or data[82:87] == b"FAT32")):
+        return None
+    per_fat = per_fat16 or struct.unpack_from("<I", data, 36)[0]
+    total = total16 or struct.unpack_from("<I", data, 32)[0]
+    clusters = (total - reserved - copies * per_fat - (roots * 32 + per_sector - 1) // per_sector) // per_cluster
+    if not per_fat or clusters <= 0:
+        return None
+    return f"FAT{12 if clusters < 4085 else 16 if clusters < 65525 else 32} file system"
+
+
+def _ext(data):
+    """"ext2/ext3/ext4 file system" when an ext superblock sits 1,024 bytes in, else None. Its magic
+    number is only 2 bytes, so the counts around it must make sense too."""
+    if data[1080:1082] != b"\x53\xef" or len(data) < 2048:
+        return None
+    inodes, blocks = struct.unpack_from("<II", data, 1024)
+    log_block, per_group = struct.unpack_from("<I", data, 1048)[0], struct.unpack_from("<I", data, 1064)[0]
+    revision = struct.unpack_from("<I", data, 1100)[0]
+    if not inodes or not blocks or log_block > 6 or not per_group or revision > 1:
+        return None
+    compat, incompat = struct.unpack_from("<II", data, 1116)
+    if incompat & (0x40 | 0x80 | 0x200):   # extents, 64-bit, flexible groups: only ext4 has them
+        return "ext4 file system"
+    return "ext3 file system" if compat & 0x4 else "ext2 file system"   # 0x4: it keeps a journal
+
+
+def _mbr(data):
+    """Whether sector 0 is a DOS (MBR) partition table: the boot signature, and four entries that each
+    look like a partition or are empty, at least one partition, starting inside the image."""
+    if len(data) < 1024 or data[510:512] != b"\x55\xaa":
+        return False
+    used = 0
+    for slot in range(4):
+        entry = data[446 + 16 * slot:446 + 16 * (slot + 1)]
+        status, kind = entry[0], entry[4]
+        start, sectors = struct.unpack_from("<II", entry, 8)
+        if kind == 0:
+            if any(entry):
+                return False
+            continue
+        if status not in (0x00, 0x80) or not start or not sectors:
+            return False
+        used += start * 512 < len(data)
+    return used > 0
+
+
+def _disk(data):
+    """The description of a disk image (a partition table) or a file system, else None. The type key
+    is "disk" for them all: one check reads them, through Sleuth Kit (Step 28)."""
+    if len(data) < 512:
+        return None
+    if data[510:512] == b"\x55\xaa":   # a boot sector: file systems that name themselves in it
+        if data[3:11] == b"NTFS    ":
+            return "NTFS file system"
+        if data[3:11] == b"EXFAT   ":
+            return "exFAT file system"
+        fat = _fat(data)
+        if fat:
+            return fat
+    ext = _ext(data)
+    if ext:
+        return ext
+    if data[1024:1026] in (b"H+", b"HX") and data[1026:1028] in (b"\x00\x04", b"\x00\x05"):
+        return "HFS+ file system"
+    if data[32769:32774] == b"CD001" and data[32768] in (0, 1, 2, 3, 255):
+        return "ISO 9660 CD image"
+    if data[512:520] == b"EFI PART" or data[4096:4104] == b"EFI PART":   # 512-byte or 4,096-byte sectors
+        return "disk image (GPT partition table)"
+    if _mbr(data):
+        return "disk image (DOS partition table)"
+    return None
+
+
 def identify(data):
     """Return (key, description) for what the data really is."""
     for offset, signature, key, description in SIGNATURES:
@@ -130,6 +217,9 @@ def identify(data):
     key = _special(data)
     if key:
         return key, DESCRIPTIONS[key]
+    disk = _disk(data)
+    if disk:
+        return "disk", disk
     if not data:
         return "unknown", "empty file"
     if _utf16_text(data):

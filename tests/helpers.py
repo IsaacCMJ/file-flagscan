@@ -1,11 +1,12 @@
 """Shared by the tests: builds the samples once and runs the tool the way the command line does."""
 import contextlib
+import hashlib
 import io
 import tempfile
 from pathlib import Path
 
 import make_samples
-from toolkit import cli
+from toolkit import cli, tools
 
 _folder = tempfile.TemporaryDirectory(prefix="flagscan-samples-")
 SAMPLES = make_samples.build(_folder.name)  # a fresh copy for every test run, removed afterwards
@@ -16,12 +17,43 @@ try:
 except ImportError:
     HAS_PILLOW = False
 
-INSTALLED = {"Pillow": HAS_PILLOW}
+INSTALLED = {"Pillow": HAS_PILLOW, **{name: tools.locate_all().get(name) is not None
+                                    for name in ("steghide", "exiftool", "binwalk", "pngcheck", "zsteg")},
+             "sleuthkit": all(tools.locate_all().get(name) for name in ("mmls", "fls", "tsk_recover")),
+             "tshark": tools.locate_all().get("tshark") is not None}
+# the tools whose answers the tests remember: each gives the same answer for the same file every time
+REMEMBERED = ("steghide", "exiftool", "binwalk", "mmls", "fls", "tsk_recover", "pngcheck", "zsteg", "tshark")
+
+
+def _remembering(run):
+    """tools.run, except that a run of steghide, exiftool, binwalk, Sleuth Kit, pngcheck, zsteg or tshark made
+    before with the same arguments and the same file contents gives its answer again without starting the program. The
+    suite scans the same samples many times (295 steghide runs, only 43 of them different), and
+    from Windows each start costs a third of a second (exiftool) to a second and a half (binwalk).
+    Every different run still reaches the real program once."""
+    answers = {}
+
+    def remembered(name, args, files=None, seconds=tools.DEFAULT_SECONDS):
+        if name not in REMEMBERED:
+            return run(name, args, files, seconds)
+        key = (tools.locate_all().get(name), tuple(args),   # where it is: a test may make it look missing
+               tuple(sorted((file_name, hashlib.sha1(data).digest()) for file_name, data in (files or {}).items())))
+        if key in answers:
+            return answers[key]
+        result = run(name, args, files, seconds)
+        if result.ran and not result.timed_out and result.code is not None:   # never remember a hiccup
+            answers[key] = result
+        return result
+
+    return remembered
+
+
+tools.run = _remembering(tools.run)   # for every test; a test that stands in a fake replaces it for a while
 
 
 def usable(samples):
-    """The samples whose answer this machine can produce: a sample that needs Pillow is left
-    out when Pillow isn't installed, so the suite still passes there (its own tests are skipped)."""
+    """The samples whose answer this machine can produce: a sample that needs Pillow (or steghide)
+    is left out when it isn't installed, so the suite still passes there (its own tests are skipped)."""
     return [s for s in samples if not s.needs or INSTALLED.get(s.needs, False)]
 
 

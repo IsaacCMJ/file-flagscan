@@ -19,6 +19,8 @@ example: python flagscan.py hkcert26 chall.png notes.txt
          python flagscan.py hkcert26 chall.png --profile full
          python flagscan.py hkcert26 --text 'aGtjZXJ0MjZ7...'     scans text you paste, no file needed
          python flagscan.py hkcert26 chall.png --quiet     shows only the findings, not each step as it runs
+         python flagscan.py hkcert26 photo.jpg --passphrase sunset     also tries this steghide passphrase
+                                                         (give --passphrase again for more)
          python flagscan.py --list        shows every check and next-move rule
          python flagscan.py --tools       shows which outside tools (steghide, zsteg...) are installed
 
@@ -122,8 +124,8 @@ def save_found_files(findings, folder):
     """Write to disk whatever the checks handed back to save, beside the file being scanned.
 
     Checks never write files themselves; this is the one place that does. Two kinds of finding
-    carry a file. New data marked worth saving (a repaired copy, which is also scanned) gets a
-    "saved:" note of its own. A saved file (Kind.SAVED, such as a bit-plane picture) is written
+    carry a file. Any other finding marked worth saving (a repaired copy, which is also scanned; a
+    disk image's timeline, which is not) gets a "saved:" note of its own. A saved file (Kind.SAVED, such as a bit-plane picture) is written
     but not listed one by one: each folder they went into gets a single line instead.
     """
     kept, saved_in = [], {}
@@ -152,7 +154,8 @@ def save_found_files(findings, folder):
             except OSError as problem:
                 kept.append(Finding(Kind.WARNING, f"could not save {destination}: {problem.strerror}", check="save"))
     for where, files in saved_in.items():
-        noun = "pictures" if all(name.lower().endswith(PICTURE_ENDINGS) for name in files) else "files"
+        noun = "picture" if all(name.lower().endswith(PICTURE_ENDINGS) for name in files) else "file"
+        noun += "" if len(files) == 1 else "s"
         kept.append(Finding(Kind.NOTE, f"saved {len(files)} {noun} in {where or '.'}", check="save"))
     return kept
 
@@ -166,6 +169,7 @@ def main(argv=None):
     parser.add_argument("--profile", default="quick")
     parser.add_argument("--text")
     parser.add_argument("-q", "--quiet", action="store_true")  # no step-by-step progress lines
+    parser.add_argument("--passphrase", action="append", default=[])  # may be given again for more
     parser.add_argument("prefix", nargs="?")
     parser.add_argument("files", nargs="*")
     try:
@@ -184,7 +188,7 @@ def main(argv=None):
         print(f"error: {problem}\n\n{USAGE}", file=sys.stderr)
         return 2
     try:
-        context = Context(prefix=args.prefix, config=load_config())
+        context = Context(prefix=args.prefix, config=load_config(), passphrases=tuple(args.passphrase))
         if args.profile not in profiles(context.config):
             known = ", ".join(profiles(context.config)) or "none"
             raise SequenceError(f"the config has no profile called {args.profile} (it has: {known})")

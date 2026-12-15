@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import make_samples
 from tests.helpers import blocks, run, sample, usable
@@ -47,6 +48,19 @@ class CommandLine(unittest.TestCase):
         code, out, _ = run("--help")
         self.assertEqual(code, 0)
         self.assertIn("usage:", out)
+
+    def test_passphrases_reach_the_checks(self):
+        # since Step 26: what is typed with --passphrase travels in the run's context, in the order typed
+        seen = []
+
+        def remember_the_context(target, context, *args, **kwargs):
+            seen.append(context.passphrases)
+            return iter(())
+
+        with mock.patch("toolkit.cli.scan", remember_the_context):
+            run(PREFIX, sample("plain_flag.txt"), "--passphrase", "sunset", "--passphrase", "old pier")
+            run(PREFIX, sample("plain_flag.txt"))
+        self.assertEqual(seen, [("sunset", "old pier"), ()])
 
 
 class Report(unittest.TestCase):
@@ -93,6 +107,15 @@ class Report(unittest.TestCase):
         stream = io.StringIO()
         TerminalReporter(stream).file(Target("f", b""), [])
         self.assertIn("nothing found", stream.getvalue())
+
+    def test_a_finding_of_several_lines_stays_inside_its_block(self):
+        # since Step 28b: a group on a disk's timeline, or a shell history, is one finding of several lines
+        stream = io.StringIO()
+        TerminalReporter(stream).file(Target("disk.img", b""),
+                                      [Finding(Kind.NOTE, "shell history of kim (2 commands):\n  ls\n  exit")])
+        out = stream.getvalue()
+        self.assertIn("  [*] shell history of kim (2 commands):\n        ls\n        exit\n", out)
+        self.assertTrue(blocks(out)["disk.img"].endswith("        exit"), "the block doesn't end at those lines")
 
 
 class FileType(unittest.TestCase):

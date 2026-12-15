@@ -9,8 +9,15 @@
 [sequence.default]
 # A check that only suits some file types (--list shows which) is skipped for the others.
 # pixel_directions makes the wider pixel scan's readings in 7 more directions: 7 times the work, so full only.
-quick = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives"]
-full = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "pixel_directions", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives"]
+# exiftool and binwalk are outside programs (Step 27): they run on every file, which costs about
+# 2 seconds a file from Windows. Take them out of a list to scan faster without them.
+# disk_image runs only on disk images and file systems; it needs Sleuth Kit (Step 28).
+# network_capture runs only on network captures; it needs tshark (Step 29): about 15 seconds a
+# capture from Windows.
+# pngcheck runs on every PNG, about half a second each from Windows (Step 27b).
+# zsteg tries thousands of pixel-bit readings, 2 to 21 seconds a picture from Windows, so full only (Step 27b).
+quick = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives", "disk_image", "network_capture", "exiftool", "binwalk", "pngcheck", "passphrase_clues", "steghide"]
+full = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "pixel_directions", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives", "disk_image", "network_capture", "exiftool", "binwalk", "pngcheck", "zsteg", "passphrase_clues", "steghide"]
 
 # What stops a scan from running forever.
 [limits]
@@ -24,8 +31,18 @@ unpack_mb = 50   # the largest single file an archive may unpack into memory, in
 pixel_values = 3000000   # the most colour values the pixel-bits checks read in each reading (hidden data starts at the first pixel)
 plane_pixels = 16000000  # the most pixels the bit-planes check draws (4,000 x 4,000); bigger pictures: the top rows
 tool_seconds = 120   # the longest one outside program (steghide, zsteg...) may run before it is stopped
-hidden = 20      # the most files found inside one file that are followed
+hidden = 20      # the most files found inside one file that are followed (by hidden files, and again by binwalk)
+disk_files = 100   # the most files from one disk image that are scanned: deleted ones first, then shell
+                   # histories and system logs, then files outside the system's own folders (/bin, /lib,
+                   # /usr, Windows...), then the rest
+apart_files = 20   # on a disk image's timeline, a group of activity (events less than an hour apart) with
+                   # this many files or fewer is shown in full, apart from the bigger ones (Step 28b)
+apart_groups = 10  # the most such groups shown for one file system, the latest; the rest are in the saved timeline
+capture_streams = 50   # the most conversations from one network capture that are followed and scanned, in the
+                       # order they started; encrypted ones (TLS, SSH) are listed, never followed (Step 29)
+capture_files = 50     # the most files sent in one network capture (over HTTP, FTP, TFTP, SMB, email) that are scanned
 strings = 500    # the most strings from one binary file that are run through the decoders (each takes 3 to 15 ms)
+clues = 20       # the most passphrase clues (short texts found in a picture) steghide tries, best-looking first
 
 # What you could do next, for each file type the tool recognises.
 # {file} is replaced by the name of the file being scanned.
@@ -106,6 +123,11 @@ pcap = [
     'Open it in Wireshark and use Follow > TCP Stream on the conversations',
     'Export any files that were transferred: File > Export Objects > HTTP',
     'Pull out readable text: strings {file}',
+]
+disk = [
+    'List every file, deleted ones too: fls -r -p {file}',
+    'Copy one file out by its number: icat {file} <number>',
+    'Make a timeline: fls -r -m / {file} > body.txt, then mactime -b body.txt -d',
 ]
 sqlite = [
     'List the tables: sqlite3 {file} .tables',

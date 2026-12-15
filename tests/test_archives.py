@@ -31,7 +31,7 @@ class WhatIsInside(unittest.TestCase):
         with_inside = [s for s in usable(make_samples.SAMPLES) if s.inside]
         self.assertTrue(with_inside)
         for s in with_inside:
-            _, out, _ = run("sample", sample(s.name))
+            _, out, _ = run("sample", sample(s.name), "--profile", s.profile)   # zsteg's finds need full (Step 27b)
             report = blocks(out)
             for inner_name, flags in s.inside.items():
                 with self.subTest(sample=s.name, inside=inner_name, why=s.about):
