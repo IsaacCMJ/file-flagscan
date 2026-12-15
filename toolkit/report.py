@@ -113,7 +113,10 @@ class TerminalReporter:
         for finding in listed:
             if finding.kind is Kind.FLAG:
                 self.flags.add(finding.message)
-            self._say("  " + self._paint(finding.kind, f"{SYMBOLS[finding.kind]} {finding.message}"))
+            first, *more = finding.message.split("\n")
+            self._say("  " + self._paint(finding.kind, f"{SYMBOLS[finding.kind]} {first}"))
+            for line in more:   # a message of several lines (a disk's timeline, a shell history): the rest
+                self._say("      " + line)   # sit under the first line's text, inside the block
             source = _source(finding)
             if source:
                 self._say("      " + source)

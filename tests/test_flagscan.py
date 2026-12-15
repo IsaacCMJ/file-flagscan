@@ -108,6 +108,15 @@ class Report(unittest.TestCase):
         TerminalReporter(stream).file(Target("f", b""), [])
         self.assertIn("nothing found", stream.getvalue())
 
+    def test_a_finding_of_several_lines_stays_inside_its_block(self):
+        # since Step 28b: a group on a disk's timeline, or a shell history, is one finding of several lines
+        stream = io.StringIO()
+        TerminalReporter(stream).file(Target("disk.img", b""),
+                                      [Finding(Kind.NOTE, "shell history of kim (2 commands):\n  ls\n  exit")])
+        out = stream.getvalue()
+        self.assertIn("  [*] shell history of kim (2 commands):\n        ls\n        exit\n", out)
+        self.assertTrue(blocks(out)["disk.img"].endswith("        exit"), "the block doesn't end at those lines")
+
 
 class FileType(unittest.TestCase):
     """Step 3: the real type comes from the first bytes; next actions come from the config."""
