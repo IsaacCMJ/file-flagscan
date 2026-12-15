@@ -8,6 +8,7 @@ import shutil
 import struct
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -25,7 +26,8 @@ PREFIX = make_samples.PREFIX
 CHECK = checks.load_checks()["disk_image"]
 SLEUTH_KIT = ("mmls", "fls", "tsk_recover")
 MISSING = {name: Result(name) for name in SLEUTH_KIT}
-WHEN = "2026-12-07 10:30:00 (EST)"
+WHEN = "2026-12-07 10:30:00 (UTC)"   # fls -z UTC (Step 28b)
+NO_TIME = "0000-00-00 00:00:00 (UTC)"   # how fls shows a time the file system doesn't keep
 
 DOS_TABLE = """DOS Partition Table
 Offset Sector: 0
@@ -75,15 +77,18 @@ Units are in 4096-byte sectors
 004:  000       0000000034   0000000123   0000000090   FOURK
 005:  -------   0000000124   0000000157   0000000034   Unallocated
 """
-# a line exactly as fls wrote it for the FAT sample's deleted file
-REAL_LINE = ("r/r * 152:\tphotos/secret.txt\t2026-12-07 10:30:00 (EST)\t2026-12-07 00:00:00 (EST)\t"
-             "0000-00-00 00:00:00 (UTC)\t2026-12-07 10:30:00 (EST)\t29\t0\t0")
+# a line exactly as fls -z UTC wrote it for the FAT sample's deleted file (FAT keeps no changed time)
+REAL_LINE = ("r/r * 152:\tphotos/secret.txt\t2026-12-07 10:30:00 (UTC)\t2026-12-07 00:00:00 (UTC)\t"
+             "0000-00-00 00:00:00 (UTC)\t2026-12-07 10:30:00 (UTC)\t29\t0\t0")
+REAL_TIMES = (datetime(2026, 12, 7, 10, 30, tzinfo=timezone.utc).timestamp(),
+              datetime(2026, 12, 7, tzinfo=timezone.utc).timestamp(), None,
+              datetime(2026, 12, 7, 10, 30, tzinfo=timezone.utc).timestamp())
 
 
-def line(path, size=5, deleted=False, kind="r", number="4", realloc=False):
-    """One line of `fls -r -p -l`, the way Sleuth Kit 4.12 writes it."""
+def line(path, size=5, deleted=False, kind="r", number="4", realloc=False, when=WHEN):
+    """One line of `fls -z UTC -r -p -l`, the way Sleuth Kit 4.12 writes it, all four times `when`."""
     head = f"{kind}/{kind} {'* ' if deleted else ''}{number}{'(realloc)' if realloc else ''}"
-    return f"{head}:\t{path}\t{WHEN}\t{WHEN}\t{WHEN}\t{WHEN}\t{size}\t0\t0"
+    return f"{head}:\t{path}\t{when}\t{when}\t{when}\t{when}\t{size}\t0\t0"
 
 
 def listing(*lines):
@@ -189,7 +194,7 @@ class ReadPartitions(unittest.TestCase):
 
 class ReadListing(unittest.TestCase):
     def test_a_line_as_fls_writes_it(self):
-        self.assertEqual(read_listing(REAL_LINE), [Entry("photos/secret.txt", "r", True, False, 29, "152")])
+        self.assertEqual(read_listing(REAL_LINE), [Entry("photos/secret.txt", "r", True, False, 29, "152", times=REAL_TIMES)])
 
     def test_files_folders_and_the_file_systems_own_entries(self):
         entries = read_listing(FAT_LISTING)
@@ -294,17 +299,16 @@ class OnItsOwn(unittest.TestCase):
     def test_every_file_comes_out_and_is_scanned_deleted_ones_first(self):
         fake = FakeSleuthKit(listings={None: FAT_LISTING}, copied={None: FAT_COPIED})
         findings = check_with(fake)
-        self.assertEqual(fake.commands, [["fls", "-r", "-p", "-l", "in.bin"], ["tsk_recover", "-e", "in.bin", "out"]])
-        self.assertEqual(of_kind(findings, Kind.STEP), ["Disk image: 4 files, 1 deleted, 4 scanned"])
-        self.assertEqual(of_kind(findings, Kind.NOTE), ["FAT12 file system, 4 files in 2 folders"])
+        self.assertEqual(fake.commands, [["fls", "-z", "UTC", "-r", "-p", "-l", "in.bin"], ["tsk_recover", "-e", "in.bin", "out"]])
+        self.assertEqual(of_kind(findings, Kind.STEP), ["Disk image: 4 files, 1 deleted, 4 scanned; its timeline shown in full"])
+        self.assertEqual(of_kind(findings, Kind.NOTE)[0], "FAT12 file system, 4 files in 2 folders")
         self.assertEqual(of_kind(findings, Kind.WARNING), ["deleted, came back: /photos/secret.txt (29 bytes)"])
         self.assertEqual(of_kind(findings, Kind.DATA), ["inside: /photos/secret.txt (deleted)", "inside: /notes.txt",
                                                         "inside: /photos/cat.txt", "inside: /sample{in_a_long_name}.txt"])
         deleted = next(finding.data for finding in findings if finding.kind is Kind.DATA)
         self.assertEqual((deleted.name, deleted.data, deleted.origin),
                          ("/photos/secret.txt", b"sample{deleted_but_not_gone}\n", "evidence/usb.dd, deleted"))
-        self.assertEqual(of_kind(findings, Kind.NEXT),
-                         ["Make a timeline: fls -r -m / evidence/usb.dd > body.txt, then mactime -b body.txt -d"])
+        self.assertEqual(of_kind(findings, Kind.NEXT), [], "its timeline is shown, so no advice to make one")
 
     def test_a_flag_in_a_name(self):
         flag, = [finding for finding in check_with(FakeSleuthKit(listings={None: FAT_LISTING})) if finding.kind is Kind.FLAG]
@@ -347,30 +351,32 @@ class Partitions(unittest.TestCase):
     def test_each_partition_is_read_from_where_it_starts(self):
         fake = FakeSleuthKit(DOS_TABLE, {"63": EXT4_LISTING}, {"63": EXT4_COPIED})
         findings = check_with(fake, DISK, "disk.dd")
-        self.assertEqual(fake.commands, [["mmls", "in.bin"], ["fls", "-o", "63", "-r", "-p", "-l", "in.bin"],
+        self.assertEqual(fake.commands, [["mmls", "in.bin"], ["fls", "-o", "63", "-z", "UTC", "-r", "-p", "-l", "in.bin"],
                                          ["tsk_recover", "-e", "-o", "63", "in.bin", "out"]])
-        self.assertEqual(of_kind(findings, Kind.STEP), ["Disk image: 1 partition, 4 files, 1 deleted, 3 scanned"])
-        self.assertEqual(of_kind(findings, Kind.NOTE),
-                         ["partition 1 (Linux (0x83), from sector 63, 1 MB): ext4 file system, 4 files in 3 folders",
-                          "deleted, contents gone: /tmp/gone.txt (partition 1)"])
+        self.assertEqual(of_kind(findings, Kind.STEP), ["Disk image: 1 partition, 4 files, 1 deleted, 3 scanned; its timeline shown in full"])
+        notes = of_kind(findings, Kind.NOTE)
+        self.assertEqual(notes[0], "partition 1 (Linux (0x83), from sector 63, 1 MB): ext4 file system, 4 files in 3 folders")
+        self.assertIn("timeline of partition 1 (UTC): 4 files in 1 group of activity, none with more than 20 files, "
+                      "so each is shown", notes)
+        self.assertIn("deleted, contents gone: /tmp/gone.txt (partition 1)", notes)
         self.assertEqual(of_kind(findings, Kind.DATA), ["inside: /home/kim/.ash_history (partition 1)",
                                                         "inside: /home/kim/notes.txt (partition 1)",
                                                         "inside: /etc/hostname (partition 1)"])
         self.assertEqual(next(finding.data.origin for finding in findings if finding.kind is Kind.DATA), "disk.dd, partition 1")
-        self.assertEqual(of_kind(findings, Kind.NEXT), ["Make a timeline of partition 1: fls -o 63 -r -m / disk.dd > body.txt, "
-                                                        "then mactime -b body.txt -d"])
+        self.assertEqual(of_kind(findings, Kind.NEXT), [], "its timeline is shown, so no advice to make one")
         self.assertEqual(of_kind(findings, Kind.SAVED), [], "nothing came back")
 
     def test_a_partition_that_cant_be_read_is_noted_and_the_others_still_are(self):
         fake = FakeSleuthKit(EXTENDED_TABLE, {"6144": listing(line("a.txt", 3))}, {"6144": {"a.txt": b"abc"}})
         findings = check_with(fake, EXTENDED, "disk.dd")
-        self.assertEqual(of_kind(findings, Kind.STEP), ["Disk image: 2 partitions, 1 file, 0 deleted, 1 scanned"])
-        self.assertEqual(of_kind(findings, Kind.NOTE),
+        self.assertEqual(of_kind(findings, Kind.STEP), ["Disk image: 2 partitions, 1 file, 0 deleted, 1 scanned; its timeline shown in full"])
+        self.assertEqual(of_kind(findings, Kind.NOTE)[:3],
                          ["partition 1 (Linux (0x83), from sector 2,048, 1 MB): no file system Sleuth Kit can read "
                           "(Cannot determine file system type)",
-                          "partition 2 (Linux (0x83), from sector 6,144, 512 KB): a file system, 1 file in 1 folder"])
-        self.assertEqual(of_kind(findings, Kind.NEXT), ["Make a timeline of partition 2: fls -o 6144 -r -m / disk.dd > body.txt, "
-                                                        "then mactime -b body.txt -d"])
+                          "partition 2 (Linux (0x83), from sector 6,144, 512 KB): a file system, 1 file in 1 folder",
+                          "timeline of partition 2 (UTC): 1 file in 1 group of activity, none with more than 20 files, "
+                          "so each is shown"])
+        self.assertEqual(of_kind(findings, Kind.NEXT), [], "partition 2's timeline is shown; partition 1 has none")
         self.assertNotIn(["tsk_recover", "-e", "-o", "2048", "in.bin", "out"], fake.commands)
 
     def test_when_no_partition_can_be_read(self):
@@ -380,9 +386,11 @@ class Partitions(unittest.TestCase):
         self.assertEqual(of_kind(findings, Kind.NEXT), [])
 
     def test_sectors_of_4096_bytes(self):
-        fake = FakeSleuthKit(FOURK_TABLE, {"34": listing(line("readme.txt", 23))}, {"34": {"readme.txt": FOURK_TEXT}})
+        # no times to show, so the advice to make a timeline stays, with the sector size in it
+        fake = FakeSleuthKit(FOURK_TABLE, {"34": listing(line("readme.txt", 23, when=NO_TIME))},
+                             {"34": {"readme.txt": FOURK_TEXT}})
         findings = check_with(fake, FOURK, "fourk.dd")
-        self.assertEqual(fake.commands[1:], [["fls", "-o", "34", "-b", "4096", "-r", "-p", "-l", "in.bin"],
+        self.assertEqual(fake.commands[1:], [["fls", "-o", "34", "-b", "4096", "-z", "UTC", "-r", "-p", "-l", "in.bin"],
                                              ["tsk_recover", "-e", "-o", "34", "-b", "4096", "in.bin", "out"]])
         self.assertIn("partition 1 (FOURK, from sector 34, 360 KB): FAT12 file system, 1 file in 1 folder",
                       of_kind(findings, Kind.NOTE), "the file system is looked for 34 x 4,096 bytes in")
@@ -418,7 +426,7 @@ class WhichFiles(unittest.TestCase):
                                                         "inside: /notes.txt"])
         self.assertIn("4 more files not scanned (the limit is 3: 'disk_files' under [limits] in flagscan.toml): "
                       "/usr 2, /bin 1, / 1", of_kind(findings, Kind.NOTE), "$MFT is the file system's own, at the top")
-        self.assertEqual(of_kind(findings, Kind.STEP), ["Disk image: 7 files, 1 deleted, 3 scanned"])
+        self.assertEqual(of_kind(findings, Kind.STEP), ["Disk image: 7 files, 1 deleted, 3 scanned; its timeline shown in full"])
 
     def test_after_six_folders_the_rest_are_counted(self):
         names = [f"{folder}/x" for folder in "abcdefgh"]
@@ -453,7 +461,8 @@ class WhichFiles(unittest.TestCase):
                                                      line("new.txt", 3, number="20"))},
                              copied={None: {"old.txt": b"new", "new.txt": b"new"}})
         findings = check_with(fake)
-        self.assertEqual(of_kind(findings, Kind.NOTE)[1:], ["deleted, contents gone: /old.txt"])
+        self.assertIn("deleted, contents gone: /old.txt", of_kind(findings, Kind.NOTE))
+        self.assertEqual(of_kind(findings, Kind.WARNING), [], "not 'came back': those bytes are new.txt's")
         self.assertEqual(of_kind(findings, Kind.DATA), ["inside: /new.txt"])
 
     def test_a_deleted_file_with_the_same_name_as_another_is_left_to_icat(self):
@@ -498,7 +507,7 @@ class CannotRun(unittest.TestCase):
         out = scan_with(FakeSleuthKit(listings={None: FAT_LISTING}, copied={None: FAT_COPIED}), sample("disk_fat.img"))
         self.assertNotIn("fls -r -p", out, "every file was listed already")
         self.assertNotIn("icat ", out, "and copied out")
-        self.assertEqual(out.count("Make a timeline"), 1)
+        self.assertNotIn("Make a timeline", out, "and its timeline shown")
 
     def test_fls_stopped(self):
         fake = FakeSleuthKit(answers={"fls": Result("fls", ran=True, timed_out=True, where="WSL")})
@@ -511,7 +520,7 @@ class CannotRun(unittest.TestCase):
         fake = FakeSleuthKit(listings={None: FAT_LISTING},
                              answers={"tsk_recover": Result("tsk_recover", ran=True, timed_out=True, where="WSL")})
         findings = check_with(fake)
-        self.assertEqual(of_kind(findings, Kind.STEP), ["Disk image: 4 files, 1 deleted, 0 scanned"])
+        self.assertEqual(of_kind(findings, Kind.STEP), ["Disk image: 4 files, 1 deleted, 0 scanned; its timeline shown in full"])
         self.assertEqual(of_kind(findings, Kind.WARNING), [tools.stopped("tsk_recover", "disk_image", 120).message])
         self.assertIn("deleted, not copied out: /photos/secret.txt (tsk_recover was stopped)", of_kind(findings, Kind.NOTE))
         self.assertEqual([note for note in of_kind(findings, Kind.NOTE) if "by tsk_recover" in note], [],
@@ -579,7 +588,8 @@ class RealSleuthKit(unittest.TestCase):
         report = blocks(out)
         self.assertIn("partition 1 (SAMPLES, from sector 34, 360 KB): FAT12 file system, 1 file in 1 folder",
                       report["disk_gpt.img"])
-        self.assertIn(f"Make a timeline of partition 1: fls -o 34 -r -m / {sample('disk_gpt.img')}", report["disk_gpt.img"])
+        self.assertIn("timeline of partition 1 (UTC): 1 file in 1 group of activity, none with more than 20 files, "
+                      "so each is shown", report["disk_gpt.img"])
         self.assertEqual(flags_in(report["readme.txt"]), ["sample{found_through_the_gpt}"])
 
     def test_a_file_deleted_by_linux_leaves_only_its_name(self):

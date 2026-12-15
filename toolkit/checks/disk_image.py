@@ -24,22 +24,37 @@ Sleuth Kit reads the layers, each program through the tool adapter:
   * tsk_recover copies every file out, deleted ones too when the disk still says where their bytes are.
 Each file that came out goes back to the engine as new data, so it gets its own block and every
 check, like a file from a zip. A big image can hold thousands of files, so at most 'disk_files'
-(100) are scanned: deleted files first, then files outside the system's own folders (/bin, /lib,
-/usr, Windows, Program Files), then the rest. A file over 'unpack_mb' (50 MB) is listed, not
-scanned. Deleted files that came back are also saved beside the image, in <image>_deleted, keeping
-their folders. Every name in the listing, folders and deleted files included, goes through the flag
-search: a FAT long name or an NTFS name is stored as UTF-16, where the search of the raw bytes can't
-see it.
+(100) are scanned: deleted files first, then shell histories and system logs, then files outside
+the system's own folders (/bin, /lib, /usr, Windows, Program Files), then the rest. A file over
+'unpack_mb' (50 MB) is listed, not scanned. Deleted files that came back are also saved beside the
+image, in <image>_deleted, keeping their folders. Every name in the listing, folders and deleted
+files included, goes through the flag search: a FAT long name or an NTFS name is stored as UTF-16,
+where the search of the raw bytes can't see it.
 
-The report keeps to what matters: one line per file system (or partition), one per deleted file,
-one per file scanned, and the files that weren't scanned counted by folder on one line.
+Without the manual work (Step 28b)
+----------------------------------
+What a person would otherwise do by hand with fls, icat and mactime:
+  * the timeline: fls's listing has each file's four times (modified, accessed, changed, created),
+    in UTC with -z UTC. Each file system's times are put in groups of activity, and every group of
+    20 files or fewer is shown in full: as standing apart from the rest when the file system has a
+    bigger group, as plain activity when it hasn't (toolkit/timeline.py says which times count, and
+    why). The whole timeline, every time of every file and folder, is saved beside the image as
+    <image>_timeline.csv for a spreadsheet;
+  * shell histories are shown, and from system logs the lines about logins and accounts
+    (toolkit/history.py says which files and which lines);
+  * a deleted file whose name is gone too is listed in $OrphanFiles: only its record is left, so the
+    report says so, with its record's number and when it last changed (when it was deleted, on ext4).
+
+The report keeps to what matters: one line per file system (or partition); then the timeline's
+groups, the histories and the logs' lines; then one line per deleted file, one per file scanned,
+and the files that weren't scanned counted by folder on one line.
 """
 import os
 import re
 from collections import Counter
 from dataclasses import dataclass
 
-from .. import tools
+from .. import history, timeline, tools
 from ..filetype import identify
 from ..model import Finding, Kind, Target
 from . import check, step
@@ -58,6 +73,7 @@ UNITS = re.compile(r"Units are in (\d+)-byte sectors")
 HEAD = re.compile(r"(\S)/(\S)\s+(\*\s+)?([0-9][0-9-]*)(\(realloc\))?")
 SYSTEM_FOLDERS = {"bin", "sbin", "lib", "lib32", "lib64", "libx32", "usr", "boot", "windows", "program files",
                   "program files (x86)"}
+ORPHANS = "$OrphanFiles/"   # Sleuth Kit's made-up folder for deleted files whose name is gone too (Step 28b)
 UNSAFE = re.compile(r'[\x00-\x1f\x7f<>:"|?*\\]')   # characters Windows refuses in a file or folder name
 # names Windows keeps for devices: a file called nul.txt would be written to nowhere
 DEVICE = re.compile(r"(con|prn|aux|nul|com\d|lpt\d)(\..*)?", re.IGNORECASE)
@@ -84,6 +100,9 @@ class Entry:
     data: bytes | None = None   # what tsk_recover copied out, if anything
     partition: int = 0          # which partition it is in (1, 2...); 0 for an image without a table
     why: str = ""      # why it wasn't copied out, when its contents may still be there
+    # modified, accessed, changed and created, in seconds since 1970 (UTC); None where the file
+    # system keeps no such time (FAT has no changed time)
+    times: tuple = (None, None, None, None)
 
 
 @dataclass
@@ -116,7 +135,7 @@ def read_listing(output):
             continue
         size = int(fields[5]) if fields[5].isdigit() else 0
         entries.append(Entry(fields[0], match.group(2), bool(match.group(3)), bool(match.group(5)), size,
-                             match.group(4)))
+                             match.group(4), times=tuple(timeline.read_time(text) for text in fields[1:5])))
     return entries
 
 
@@ -134,13 +153,16 @@ def _size(count):
 
 
 def _group(entry):
-    """The scanning order: 0 for a deleted file, 1 for an ordinary one, 2 for the system's own files."""
+    """The scanning order: 0 for a deleted file, 1 for a shell history or system log (Step 28b), 2 for
+    an ordinary file, 3 for the system's own files."""
     if entry.deleted:
         return 0
+    if history.is_history(entry.path) or history.is_log(entry.path):
+        return 1
     top = entry.path.split("/", 1)[0]
     if top.lower() in SYSTEM_FOLDERS or ("/" not in entry.path and top.startswith("$")):   # NTFS's $MFT and the like
-        return 2
-    return 1
+        return 3
+    return 2
 
 
 def _folder(entry):
@@ -197,7 +219,8 @@ def _read_part(part, unit, files, seconds):
     are None when nothing could be listed; the findings then say why (a step line first when the tool
     itself is missing, stuck or broken)."""
     args = _offset_args(part, unit)
-    listing = tools.run("fls", [*args, "-r", "-p", "-l", IMAGE], files, seconds)
+    # -z UTC: the times in UTC, not in the time zone of the machine fls runs on (Step 28b)
+    listing = tools.run("fls", [*args, "-z", "UTC", "-r", "-p", "-l", IMAGE], files, seconds)
     trouble = _trouble(listing, seconds)
     if trouble:
         return None, trouble
@@ -337,17 +360,28 @@ def _report(target, context, parts, entries, notes, unit, has_table):
         bits = ([f"partition {entry.partition}"] if has_table else []) + [bit for bit in more if bit]
         return f" ({', '.join(bits)})" if bits else ""
 
-    findings = notes + _name_flags(entries, context.prefix, has_table)
+    def gone(entry):
+        """How a deleted file is named: its path; or, when its name is gone too (Sleuth Kit lists it in
+        $OrphanFiles), its record's number, and when it last changed: on ext4, when it was deleted."""
+        if not entry.path.startswith(ORPHANS):
+            return name(entry), ()
+        changed = entry.times[2] if entry.times[2] is not None else entry.times[0]
+        return (f"record {entry.number} in $OrphanFiles, its name gone too",
+                (f"last changed {timeline.stamp(changed)} UTC",) if changed is not None else ())
+
+    shown_times, apart, busy, timed = _timeline(parts, entries, has_table, limits)
+    findings = notes + _name_flags(entries, context.prefix, has_table) + shown_times + _texts(files, has_table, cap)
     for entry in deleted:
+        label, when = gone(entry)
         if entry.data:
-            findings.append(Finding(Kind.WARNING, f"deleted, came back: {name(entry)}{about(entry, _size(len(entry.data)))}",
+            findings.append(Finding(Kind.WARNING, f"deleted, came back: {label}{about(entry, _size(len(entry.data)), *when)}",
                                     check="disk_image"))
         elif entry.why:
             why = entry.why.replace("{file}", target.name)
-            findings.append(Finding(Kind.NOTE, f"deleted, not copied out: {name(entry)}{about(entry, why)}",
+            findings.append(Finding(Kind.NOTE, f"deleted, not copied out: {label}{about(entry, *when, why)}",
                                     check="disk_image"))
         else:
-            findings.append(Finding(Kind.NOTE, f"deleted, contents gone: {name(entry)}{about(entry)}", check="disk_image"))
+            findings.append(Finding(Kind.NOTE, f"deleted, contents gone: {label}{about(entry, *when)}", check="disk_image"))
     for entry in chosen:
         origin = target.name + (f", partition {entry.partition}" if has_table else "") + (", deleted" if entry.deleted else "")
         findings.append(Finding(Kind.DATA, f"inside: {name(entry)}{about(entry, 'deleted' if entry.deleted else '')}",
@@ -376,11 +410,106 @@ def _report(target, context, parts, entries, notes, unit, has_table):
     if missed:
         findings.append(Finding(Kind.NOTE, f"{_plural(len(missed), 'file')} not copied out by tsk_recover, so not scanned: "
                                 f"{_names(missed)}", check="disk_image"))
+    table, rows = timeline.csv_bytes(entries, has_table)
+    if rows:   # written beside the image by the command line, which then says where (a "saved:" note)
+        findings.append(Finding(Kind.NOTE, f"the whole timeline: {_plural(rows, 'row')}, every time of every file and "
+                                "folder, to open as a spreadsheet", check="disk_image", save_as=f"{stem}_timeline.csv",
+                                data=Target(name=f"{stem}_timeline.csv", data=table)))
     for part in parts:
+        if part.number in timed:   # its timeline is shown above
+            continue
         if part.number == 0 or any(entry.partition == part.number for entry in entries):
             offset = "" if part.number == 0 else f" -o {part.start}" + (f" -b {unit}" if unit != 512 else "")
             of = "" if part.number == 0 else f" of partition {part.number}"
             findings.append(Finding(Kind.NEXT, TIMELINE.format(of=of, offset=offset, file=target.name), check="disk_image"))
     partitions = f"{_plural(len(parts), 'partition')}, " if has_table else ""
     outcome = f"{partitions}{_plural(len(files), 'file')}, {len(deleted):,} deleted, {len(chosen):,} scanned"
+    if busy:
+        outcome += f"; {_plural(apart, 'group')} apart from the rest" if apart else "; nothing apart from the rest"
+    elif timed:
+        outcome += "; its timeline shown in full"
     return [step("disk_image", outcome)] + findings
+
+
+def _timeline(parts, entries, has_table, limits):
+    """(findings, groups that stood apart, whether any file system had a group to stand apart from,
+    the numbers of the file systems that had times). For each file system: a note on its groups of
+    activity, then each group of 'apart_files' files or fewer in full, the latest 'apart_groups' of
+    them (toolkit/timeline.py says which times count, and why)."""
+    most_files = int(limits.get("apart_files", timeline.DEFAULT_APART_FILES))
+    most_groups = int(limits.get("apart_groups", timeline.DEFAULT_APART_GROUPS))
+    findings, apart, busy_anywhere, timed = [], 0, False, set()
+    for part in parts:
+        found = timeline.events([entry for entry in entries if entry.partition == part.number])
+        if not found:
+            continue
+        timed.add(part.number)
+        split = timeline.groups(found)
+        small = [group for group in split if timeline.files_in(group) <= most_files]
+        busy = len(small) < len(split)   # a bigger group, for the small ones to stand apart from
+        busy_anywhere |= busy
+        of = f" of partition {part.number}" if part.number else ""
+        summary = (f"timeline{of} (UTC): {_plural(timeline.files_in(found), 'file')} in "
+                   f"{_plural(len(split), 'group')} of activity")
+        if not busy:
+            summary += f", none with more than {most_files} files, so each is shown"
+        elif small:
+            summary += f"; {len(small):,} {'has' if len(small) == 1 else 'have'} {most_files} files or fewer"
+        else:
+            summary += f", each with more than {most_files} files: nothing apart from the rest"
+        findings.append(Finding(Kind.NOTE, summary, check="disk_image"))
+        where = f" in partition {part.number}" if has_table else ""
+        shown = small[max(len(small) - most_groups, 0):]   # not small[-most_groups:], which is all of them for 0
+        for group in shown:
+            head = (f"{'apart from the rest' if busy else 'activity'}{where}: {timeline.span(group)}, "
+                    f"{_plural(timeline.files_in(group), 'file')}")
+            findings.append(Finding(Kind.WARNING if busy else Kind.NOTE, "\n".join([head] + timeline.lines(group)),
+                                    check="disk_image"))
+        if len(small) > len(shown):
+            findings.append(Finding(Kind.NOTE, f"{_plural(len(small) - len(shown), 'earlier group')} of {most_files} files "
+                                    f"or fewer only in the saved timeline (the limit is {most_groups}: 'apart_groups' "
+                                    "under [limits] in flagscan.toml)", check="disk_image"))
+        apart += len(small) if busy else 0
+    return findings, apart, busy_anywhere, timed
+
+
+def _texts(files, has_table, cap):
+    """A note showing each shell history, and for each system log its lines about logins and
+    accounts (toolkit/history.py says which files, and which lines)."""
+    findings = []
+    for entry in files:
+        if entry.reused or entry.data is None:
+            continue
+        bits = ([f"partition {entry.partition}"] if has_table else []) + (["deleted"] if entry.deleted else [])
+        if history.is_history(entry.path):
+            found = history.read_history(entry.data, entry.path.rsplit("/", 1)[-1])
+            whose = history.owner(entry.path)
+            head = f"shell history of {whose}, /{entry.path}" if whose else f"shell history /{entry.path}"
+            if not found:
+                findings.append(Finding(Kind.NOTE, f"{head}{_bits(bits)}: no commands", check="disk_image"))
+                continue
+            most = history.HISTORY_LINES
+            count = _plural(len(found), "command") if len(found) <= most else f"the last {most} of {len(found):,} commands"
+            shown = [f"  {timeline.stamp(when)}  {history.clean(command)}" if when is not None
+                     else f"  {history.clean(command)}" for when, command in found[-most:]]
+            findings.append(Finding(Kind.NOTE, "\n".join([f"{head}{_bits(bits + [count])}:"] + shown), check="disk_image"))
+        elif history.is_log(entry.path):
+            text = history.read_log(entry.data, cap)
+            if text is None:
+                findings.append(Finding(Kind.NOTE, f"/{entry.path}{_bits(bits)}: an older copy packed with gzip, which "
+                                        "couldn't be unpacked", check="disk_image"))
+                continue
+            picked, most = history.account_lines(text), history.LOG_LINES
+            head = f"/{entry.path}{_bits(bits)}: {_plural(len(text.splitlines()), 'line')}, "
+            if not picked:
+                findings.append(Finding(Kind.NOTE, head + "none about logins and accounts", check="disk_image"))
+                continue
+            head += (f"{len(picked)} about logins and accounts:" if len(picked) <= most
+                     else f"{len(picked):,} about logins and accounts; the last {most}:")
+            shown = [f"  {history.clean(line)}" for line in picked[-most:]]
+            findings.append(Finding(Kind.NOTE, "\n".join([head] + shown), check="disk_image"))
+    return findings
+
+
+def _bits(bits):
+    return f" ({', '.join(bits)})" if bits else ""

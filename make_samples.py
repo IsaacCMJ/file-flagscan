@@ -3,7 +3,7 @@
 
     python make_samples.py              writes them into samples/
     python make_samples.py --steghide   makes the steghide samples in stored_samples/ again
-    python make_samples.py --disk       makes the ext4 file system in stored_samples/ again
+    python make_samples.py --disk       makes the ext4 file systems in stored_samples/ again
 
 Every sample is listed once, in SAMPLES, together with what the tool must say about it.
 The tests read the same list, so a sample and its expected result can't drift apart.
@@ -1406,17 +1406,140 @@ debugfs -w -R "sif <$inode> block[1] 4" fs.img
 """
 
 
-def remake_disk_samples():
-    """Make the stored ext4 file system again, with mke2fs and debugfs on this system or in WSL."""
+def _utc(text):
+    """Seconds since 1970 for a time in UTC written "2026-11-30 09:12:03"."""
+    import datetime
+    return int(datetime.datetime.strptime(text, "%Y-%m-%d %H:%M:%S").replace(tzinfo=datetime.timezone.utc).timestamp())
+
+
+# Step 28b: a small Linux system whose times tell a story, for the timeline. It is installed (30 files
+# within minutes, their modified times the days their packages were built, long before), then worked
+# on by hand two days later (5 files: a note, a password change, a key made and deleted, a draft
+# whose folder was deleted with it, the shell history), then started again (2 files rewritten).
+INSTALLED_AT = _utc("2026-11-30 09:12:03")
+FIRST_START = _utc("2026-11-30 09:15:10")
+BY_HAND = _utc("2026-12-02 22:41:07")
+STARTED_AGAIN = _utc("2026-12-04 07:12:44")
+PACKAGES_BUILT = [_utc(day) for day in ("2025-11-20 06:00:00", "2026-03-30 12:50:24", "2026-05-12 08:31:00",
+                                        "2026-07-01 17:05:42")]
+PROGRAMS = ["bin/busybox", "bin/sh", "sbin/apk", "sbin/init", "lib/ld-musl-x86_64.so.1", "lib/libc.musl-x86_64.so.1",
+            "lib/libz.so.1", "lib/libcrypto.so.3", "lib/libssl.so.3", "usr/bin/ssh", "usr/bin/scp", "usr/bin/sftp",
+            "usr/bin/wget", "usr/bin/zip", "usr/bin/unzip", "usr/bin/less", "usr/bin/nano", "usr/bin/vim",
+            "usr/bin/head", "usr/sbin/sshd", "usr/sbin/crond", "usr/lib/libpcre2-8.so.0", "usr/lib/libncursesw.so.6",
+            "usr/lib/libbz2.so.1"]
+ACTIVITY_LOG = b"""Nov 30 09:15:10 activity-box syslog.info syslogd started: BusyBox v1.37.0
+Nov 30 09:15:10 activity-box kern.notice kernel: Linux version 6.12.1-0-virt (buildozer@build-3-21-x86_64)
+Nov 30 09:15:11 activity-box daemon.info init: starting pid 2010, tty '/dev/tty1': '/sbin/getty 38400 tty1'
+Nov 30 09:15:12 activity-box auth.info sshd[2105]: Server listening on 0.0.0.0 port 22.
+Nov 30 09:15:12 activity-box cron.info crond[2120]: crond (busybox 1.37.0) started, log level 8
+Dec  2 22:00:00 activity-box cron.info crond[2120]: USER root pid 2290 cmd run-parts /etc/periodic/15min
+Dec  2 22:40:58 activity-box authpriv.notice login[2071]: root login on 'tty1'
+Dec  2 22:41:30 activity-box authpriv.notice passwd[2301]: password for root changed by root
+Dec  2 22:44:03 activity-box auth.info sshd[2310]: Accepted password for root from 10.0.2.2 port 51644 ssh2
+Dec  2 22:46:10 activity-box auth.info sshd[2320]: Failed password for invalid user admin from 10.0.2.2 port 51650 ssh2
+Dec  2 22:48:10 activity-box auth.info sshd[2310]: Disconnected from user root 10.0.2.2 port 51644
+Dec  4 07:12:46 activity-box syslog.info syslogd started: BusyBox v1.37.0
+Dec  4 07:12:46 activity-box kern.notice kernel: Linux version 6.12.1-0-virt (buildozer@build-3-21-x86_64)
+Dec  4 07:12:47 activity-box auth.info sshd[2104]: Server listening on 0.0.0.0 port 22.
+"""
+ACTIVITY_HISTORY = b"""vi notes.txt
+passwd
+head -c 32 /dev/urandom > /tmp/key.bin
+mkdir /tmp/old
+vi /tmp/old/draft.txt
+rm -r /tmp/old
+rm /tmp/key.bin
+exit
+"""
+# every file: (its bytes, when it was created, when it last changed, when it was last modified). The
+# programs all hold the same bytes, so a scan reads them once.
+ACTIVITY_FILES = {
+    **{path: (b"a program of the sample system\n", INSTALLED_AT + 5 * number, INSTALLED_AT + 5 * number,
+              PACKAGES_BUILT[number % 4]) for number, path in enumerate(PROGRAMS)},
+    "etc/hostname": (b"activity-box\n", INSTALLED_AT + 130, INSTALLED_AT + 130, INSTALLED_AT + 130),
+    "etc/passwd": (b"root:x:0:0:root:/root:/bin/sh\n", INSTALLED_AT + 131, INSTALLED_AT + 131, INSTALLED_AT + 131),
+    "etc/shadow": (b"root:$6$Ab12$w3HcTuPqRzZ0x9yKdLmNoP:20424:0:::::\n", INSTALLED_AT + 132, BY_HAND + 23, BY_HAND + 23),
+    "etc/resolv.conf": (b"nameserver 10.0.2.3\n", INSTALLED_AT + 133, STARTED_AGAIN, STARTED_AGAIN),
+    "etc/motd": (b"Welcome to the sample system.\n", INSTALLED_AT + 134, INSTALLED_AT + 134, INSTALLED_AT + 134),
+    "var/log/messages": (ACTIVITY_LOG, FIRST_START, STARTED_AGAIN + 3, STARTED_AGAIN + 3),
+    "root/notes.txt": (b"Note to self: sample{changed_apart_from_the_rest}\n", BY_HAND, BY_HAND, BY_HAND),
+    "root/.ash_history": (ACTIVITY_HISTORY, BY_HAND, BY_HAND + 408, BY_HAND + 408),
+    "tmp/key.bin": (bytes.fromhex("9f2c71d0a4e85b36c1f07e92d4ab6318e05c27f9b14d8a63f2e9c05b7a1d4e68"), BY_HAND + 133,
+                    BY_HAND + 404, BY_HAND + 133),   # deleted at its changed time, the way Linux does it
+    "tmp/old/draft.txt": (b"First draft: sample{its_name_is_gone}\n", BY_HAND + 178, BY_HAND + 323, BY_HAND + 178),
+}
+# every folder: (when it was created, when it last changed); tmp/old is deleted with the draft in it
+ACTIVITY_FOLDERS = {
+    **{folder: (INSTALLED_AT, INSTALLED_AT + 134) for folder in ("bin", "sbin", "lib", "usr", "usr/bin", "usr/sbin",
+                                                           "usr/lib", "etc", "var", "lost+found")},
+    "var/log": (INSTALLED_AT, FIRST_START), "root": (INSTALLED_AT, BY_HAND), "tmp": (INSTALLED_AT, BY_HAND + 404),
+    "tmp/old": (BY_HAND + 173, BY_HAND + 323),
+}
+
+
+def _times(where, created, changed, modified):
+    """debugfs commands that set a record's four times (and their parts of a second, to 0)."""
+    times = {"crtime": created, "ctime": changed, "mtime": modified, "atime": modified}
+    return "".join(f"sif {where} {name} @{when}\nsif {where} {name}_extra 0\n" for name, when in times.items())
+
+
+def activity_script():
+    """The shell script that makes the Step 28b file system from the files in root/. debugfs sets every
+    time, as mke2fs gives files the time it runs; then the key is deleted the way Linux does it (its
+    list of blocks emptied), and the draft's folder is deleted with it, so the draft's name is gone
+    and Sleuth Kit finds only its record (in $OrphanFiles), its blocks still listed there."""
+    by_path = "".join(_times(f"/{path}", created, changed, modified)
+                      for path, (_, created, changed, modified) in ACTIVITY_FILES.items())
+    by_path += "".join(_times(f"/{folder}", created, changed, changed) for folder, (created, changed)
+                       in ACTIVITY_FOLDERS.items() if folder != "tmp/old")
+    by_path += _times("<2>", INSTALLED_AT, INSTALLED_AT + 134, INSTALLED_AT + 134)   # the top folder, /
+    _, key_created, key_gone, _ = ACTIVITY_FILES["tmp/key.bin"]
+    _, draft_created, draft_gone, _ = ACTIVITY_FILES["tmp/old/draft.txt"]
+    old_created, old_gone = ACTIVITY_FOLDERS["tmp/old"]
+    after = (_times("<$key>", key_created, key_gone, key_created) + f"sif <$key> dtime @{key_gone}\n"
+             + _times("<$draft>", draft_created, draft_gone, draft_created) + f"sif <$draft> dtime @{draft_gone}\n"
+             + _times("<$old>", old_created, old_gone, draft_created) + f"sif <$old> dtime @{old_gone}\n"
+             + _times("/tmp", INSTALLED_AT, key_gone, key_gone))
+    wipe = "".join(f'debugfs -w -R "sif <${name}> block[{word}] 0" fs.img\n' for name in ("key", "old")
+                   for word in range(6))
+    return f"""set -e
+find root -exec touch -h -d @{INSTALLED_AT} {{}} +
+E2FSPROGS_FAKE_TIME={INSTALLED_AT} mke2fs -q -t ext4 -b 1024 -U 20261213-0028-4b00-8000-00000000028b -E root_owner=0:0 \\
+    -d root -F fs.img 1M
+number() {{ debugfs -R "stat $1" fs.img 2>/dev/null | awk '/^Inode:/ {{print $2; exit}}'; }}
+key=$(number /tmp/key.bin)
+draft=$(number /tmp/old/draft.txt)
+old=$(number /tmp/old)
+cat > times.txt <<'END'
+{by_path}END
+debugfs -w -f times.txt fs.img
+debugfs -w -R "rm /tmp/key.bin" fs.img
+debugfs -w -R "kill_file <$draft>" fs.img
+debugfs -w -R "unlink /tmp/old/draft.txt" fs.img
+debugfs -w -R "rmdir /tmp/old" fs.img
+{wipe}for name in $key $old; do
+    debugfs -w -R "sif <$name> size 0" fs.img
+    debugfs -w -R "sif <$name> block[0] 0xF30A" fs.img
+    debugfs -w -R "sif <$name> block[1] 4" fs.img
+done
+cat > after.txt <<END
+{after}END
+debugfs -w -f after.txt fs.img
+"""
+
+
+def _make_ext4(files, script, name):
+    """Make an ext4 file system with mke2fs and debugfs (on this system or in WSL) from `files` and the
+    shell `script`, and keep it in stored_samples/ as `name`."""
     import os
     import shutil
     import subprocess
     import tempfile
     with tempfile.TemporaryDirectory(prefix="flagscan-ext4-") as folder:
-        for path, data in EXT4_FILES.items():
+        for path, data in files.items():
             (Path(folder) / "root" / path).parent.mkdir(parents=True, exist_ok=True)
             (Path(folder) / "root" / path).write_bytes(data)
-        (Path(folder) / "make.sh").write_text(EXT4_SCRIPT, newline="\n")
+        (Path(folder) / "make.sh").write_text(script, newline="\n")
         if shutil.which("mke2fs"):
             command = ["sh", "make.sh"]
         elif os.name == "nt" and shutil.which("wsl.exe"):
@@ -1424,11 +1547,25 @@ def remake_disk_samples():
         else:
             sys.exit("mke2fs isn't installed, here or in WSL. To install it in Ubuntu: sudo apt install e2fsprogs")
         done = subprocess.run(command, cwd=folder, capture_output=True, text=True)
-        if done.returncode != 0 or not (Path(folder) / "fs.img").exists():
+        # debugfs names itself on every start ("debugfs 1.47.2 (1-Jan-2025)"), and a 1 MB file system is too
+        # small for mke2fs to give it a journal; any other complaint is a failure
+        complaints = [line for line in done.stderr.splitlines() if line.strip() and not line.startswith("debugfs ")
+                      and line.strip() != "Filesystem too small for a journal"]
+        if done.returncode != 0 or not (Path(folder) / "fs.img").exists() or complaints:
             sys.exit(f"making the ext4 file system failed: {done.stdout}{done.stderr}")
         STORED_DIR.mkdir(exist_ok=True)
-        (STORED_DIR / "ext4_files.img").write_bytes((Path(folder) / "fs.img").read_bytes())
-    print("ext4_files.img: made with mke2fs; tmp/gone.txt deleted the way Linux does it")
+        (STORED_DIR / name).write_bytes((Path(folder) / "fs.img").read_bytes())
+
+
+def remake_disk_samples(which=("ext4_files.img", "ext4_activity.img")):
+    """Make the stored ext4 file systems again, with mke2fs and debugfs on this system or in WSL."""
+    if "ext4_files.img" in which:
+        _make_ext4(EXT4_FILES, EXT4_SCRIPT, "ext4_files.img")
+        print("ext4_files.img: made with mke2fs; tmp/gone.txt deleted the way Linux does it")
+    if "ext4_activity.img" in which:
+        _make_ext4({path: data for path, (data, *_) in ACTIVITY_FILES.items()}, activity_script(), "ext4_activity.img")
+        print("ext4_activity.img: made with mke2fs; every time set with debugfs; tmp/key.bin deleted the way Linux "
+              "does it, tmp/old deleted with the draft in it")
 
 
 FAT_FILES = {
@@ -1587,6 +1724,21 @@ SAMPLES += [
            "4 bytes in and unpacks it itself",
            inside={"zsteg_zlib_offset.zsteg_b1_rgb_lsb_xy.txt": ["sample{zlib_after_its_length}"]}, needs="zsteg",
            profile="full"),
+]
+
+# Step 28b: an ext4 file system on its own (no partition table) whose times tell a story: the disk
+# check's timeline points out the two groups apart from the install, shows the shell history and the
+# log's lines about logins, and names the draft whose name is gone (made with debugfs, stored)
+SAMPLES += [
+    Sample("disk_activity.img", stored("ext4_activity.img"), "ext4 file system",
+           ["sample{changed_apart_from_the_rest}", "sample{its_name_is_gone}"],
+           "a small Linux system installed on 2026-11-30, worked on by hand on 2026-12-02, started again on "
+           "2026-12-04: the timeline points out the 5 files of 2026-12-02 and the 2 of 2026-12-04 apart from the 30 "
+           "of the install (the programs' modified times, the days their packages were built, don't count), and "
+           "the report shows the shell history and the log's 4 lines about logins. A draft deleted with its folder "
+           "has no name left: it comes back from $OrphanFiles",
+           inside={"notes.txt": ["sample{changed_apart_from_the_rest}"],
+                   "OrphanFile-36": ["sample{its_name_is_gone}"]}, needs="sleuthkit"),
 ]
 
 

@@ -124,8 +124,8 @@ def save_found_files(findings, folder):
     """Write to disk whatever the checks handed back to save, beside the file being scanned.
 
     Checks never write files themselves; this is the one place that does. Two kinds of finding
-    carry a file. New data marked worth saving (a repaired copy, which is also scanned) gets a
-    "saved:" note of its own. A saved file (Kind.SAVED, such as a bit-plane picture) is written
+    carry a file. Any other finding marked worth saving (a repaired copy, which is also scanned; a
+    disk image's timeline, which is not) gets a "saved:" note of its own. A saved file (Kind.SAVED, such as a bit-plane picture) is written
     but not listed one by one: each folder they went into gets a single line instead.
     """
     kept, saved_in = [], {}

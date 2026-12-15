@@ -74,7 +74,9 @@ ALREADY_DONE_BY = {
     "steghide": re.compile(r":\s*steghide extract\b"),
     "exiftool": re.compile(r":\s*exiftool\b"),
     "binwalk": re.compile(r":\s*binwalk\s+(?!-e\b)"),   # not "binwalk -e", which saves the finds to disk
-    "disk_image": re.compile(r":\s*(fls|icat)\b"),   # it lists and copies out; its own timeline advice has the offsets
+    # it lists, copies out and shows the timeline (Step 28b); its own timeline advice, given for a file
+    # system whose times it couldn't read, has the offsets
+    "disk_image": re.compile(r":\s*(fls|icat)\b"),
 }
 
 
