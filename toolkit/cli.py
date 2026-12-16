@@ -4,7 +4,7 @@ import os
 import re
 import sys
 
-from . import convert, tools
+from . import convert, encode, tools
 from .advisor import RULES
 from .checks import load_checks
 from .config import ConfigError, load_config
@@ -31,7 +31,11 @@ converters (no flag prefix):
                           puts pictures into one PDF, a page each, in name order (page2 before page10);
                           a folder (scans\\) or a wildcard ("scans\\*.jpg") works as well
          python flagscan.py --convert png photo.webp      saves a copy of the picture as photo.png
-                          (png, jpg, bmp, gif, webp or tif)"""
+                          (png, jpg, bmp, gif, webp or tif)
+         python flagscan.py --rebuild dump.txt     writes the file a hex dump or base64 text was made from
+                          (dump.zip if it is a zip); - reads piped text, as in
+                          Get-Clipboard | python flagscan.py --rebuild -
+         python flagscan.py --encode "academy{"     shows the text in each encoding the decoders read"""
 
 # Picture extensions: a --pdf name ending in one of these is a picture typed where the PDF's name goes
 PICTURE_NAMES = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff")
@@ -171,21 +175,34 @@ def save_found_files(findings, folder):
 
 
 def run_converter(args):
-    """--pdf or --convert (Step 31). A converter takes no flag prefix, so the first word is a
-    picture like the rest."""
-    if args.pdf is not None and args.convert is not None:
-        raise InputError("use --pdf or --convert, not both")
+    """--pdf or --convert (Step 31), --rebuild or --encode (Step 32). A converter takes no flag prefix,
+    so the first word is a file like the rest."""
+    chosen = [name for name, value in (("--pdf", args.pdf), ("--convert", args.convert),
+                                       ("--rebuild", args.rebuild or None), ("--encode", args.encode))
+              if value is not None]
+    if len(chosen) > 1:
+        raise InputError(f"use one converter at a time, not {' and '.join(chosen)}")
     if args.text is not None:
-        raise InputError("--text is for scanning: --pdf and --convert take pictures")
+        raise InputError("--text is for scanning: the converters take files"
+                         + (" (--rebuild - reads piped text)" if args.rebuild else ""))
     if args.pdf is not None and (not args.pdf.strip() or args.pdf.lower().endswith(PICTURE_NAMES)):
         raise InputError("--pdf takes the PDF's name first: --pdf notes.pdf page1.png page2.png")
-    pictures = ([args.prefix] if args.prefix else []) + args.files
-    if not pictures:
-        raise InputError("no pictures were given")
+    items = ([args.prefix] if args.prefix else []) + args.files
+    if args.encode is not None:
+        if items:
+            raise InputError(f'--encode takes one text: put it in quotes, as in --encode "{args.encode} {items[0]}"')
+        if not args.encode:
+            raise InputError("--encode was given nothing to encode")
+        return encode.show(args.encode)
+    if not items:
+        raise InputError("no dumps were given: --rebuild dump.txt, or - for piped text" if args.rebuild
+                         else "no pictures were given")
     try:
+        if args.rebuild:
+            return convert.rebuild(items)
         if args.pdf is not None:
-            return convert.make_pdf(pictures, args.pdf)
-        return convert.change_format(args.convert, pictures)
+            return convert.make_pdf(items, args.pdf)
+        return convert.change_format(args.convert, items)
     except convert.ConvertError as problem:
         print(f"error: {problem}", file=sys.stderr)
         return 2
@@ -203,6 +220,8 @@ def main(argv=None):
     parser.add_argument("--passphrase", action="append", default=[])  # may be given again for more
     parser.add_argument("--pdf")       # converters (Step 31): the PDF to make from the pictures given
     parser.add_argument("--convert")   # or the format to save each picture again in
+    parser.add_argument("--rebuild", action="store_true")   # Step 32: dumps back into files
+    parser.add_argument("--encode")    # or a text in each encoding
     parser.add_argument("prefix", nargs="?")
     parser.add_argument("files", nargs="*")
     try:
@@ -216,7 +235,7 @@ def main(argv=None):
         if args.tools:
             list_tools()
             return 0
-        if args.pdf is not None or args.convert is not None:
+        if args.pdf is not None or args.convert is not None or args.rebuild or args.encode is not None:
             return run_converter(args)
         check_input(args.prefix, args.files, args.text)
     except InputError as problem:

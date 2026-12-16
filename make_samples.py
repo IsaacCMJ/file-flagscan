@@ -4,6 +4,7 @@
     python make_samples.py              writes them into samples/
     python make_samples.py --steghide   makes the steghide samples in stored_samples/ again
     python make_samples.py --disk       makes the ext4 file systems in stored_samples/ again
+    python make_samples.py --dumps      makes dumped.zip and its dumps in stored_samples/ again
 
 Every sample is listed once, in SAMPLES, together with what the tool must say about it.
 The tests read the same list, so a sample and its expected result can't drift apart.
@@ -1938,6 +1939,142 @@ SAMPLES += [
 ]
 
 
+# Step 32: dumps, a file written out as text. The stored ones are made by the real tools from dumped.zip,
+# which is stored with them: zlib can compress the same file differently on another machine, and each dump
+# must rebuild exactly the zip it was made from.
+DUMPED_FLAG = b"sample{rebuilt_from_a_dump}"
+DUMPS = {   # each stored dump of dumped.zip, and the command that made it
+    "dump_xxd.txt": "xxd dumped.zip",
+    "dump_xxd_plain.txt": "xxd -p dumped.zip",
+    "dump_xxd_c_array.txt": "xxd -i dumped.zip",
+    "dump_hexdump_c.txt": "hexdump -C dumped.zip",
+    "dump_base64.txt": "base64 dumped.zip",
+    "dump_swapped.txt": "hexdump dumped.zip",
+    "dump_xxd_e.txt": "xxd -e dumped.zip",
+}
+FORMAT_HEX = "dump_format_hex.txt"   # Windows PowerShell's Format-Hex, written the way > writes it
+NEUTRAL_FOLDER = "C:\\ctf"          # the folder Format-Hex's Path line names, instead of the one it ran in
+
+
+def dumped_zip():
+    """The zip the stored dumps are made from. Its flag is in a compressed file, so no dump shows it, and a
+    second file of 160 zero bytes, stored as it is, makes hexdump -C write a * line."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, data, compression in (("flag.txt", squeezed(DUMPED_FLAG), zipfile.ZIP_DEFLATED),
+                                        ("blank.bin", bytes(160), zipfile.ZIP_STORED)):
+            archive.writestr(zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0)), data, compression)
+    return buffer.getvalue()
+
+
+def remake_dump_samples():
+    """Make dumped.zip and its dumps in stored_samples/ again: xxd, hexdump and base64 on this system or in
+    WSL, and Format-Hex in Windows PowerShell, so on Windows only."""
+    import os
+    import re
+    import shutil
+    import subprocess
+    import tempfile
+    if os.name != "nt" or not shutil.which("powershell.exe"):
+        sys.exit("the Format-Hex dump needs Windows PowerShell: run this on Windows")
+    data = dumped_zip()
+    with tempfile.TemporaryDirectory(prefix="flagscan-dumps-") as folder:
+        (Path(folder) / "dumped.zip").write_bytes(data)
+        script = "set -e\n" + "".join(f"{command} > {name}\n" for name, command in DUMPS.items())
+        (Path(folder) / "make.sh").write_text(script, newline="\n")
+        if shutil.which("xxd") and shutil.which("hexdump"):
+            command = ["sh", "make.sh"]
+        elif shutil.which("wsl.exe"):
+            command = ["wsl.exe", "--cd", folder, "-e", "sh", "make.sh"]
+        else:
+            sys.exit("xxd and hexdump aren't installed, here or in WSL. To install them in Ubuntu: "
+                     "sudo apt install xxd bsdextrautils")
+        done = subprocess.run(command, cwd=folder, capture_output=True, text=True)
+        if done.returncode or done.stderr.strip():
+            sys.exit(f"making the dumps failed: {done.stdout}{done.stderr}")
+        # UTF-16 with a byte-order mark and Windows line ends, as > writes it in Windows PowerShell; wide
+        # enough that the Path line doesn't wrap, since its folder is swapped for a neutral one below
+        done = subprocess.run(["powershell.exe", "-NoProfile", "-Command", "Format-Hex -Path dumped.zip | "
+                               f"Out-File -Encoding unicode -Width 300 {FORMAT_HEX}"], cwd=folder, capture_output=True,
+                              text=True)
+        made = Path(folder) / FORMAT_HEX
+        if done.returncode or not made.exists():
+            sys.exit(f"Format-Hex failed: {done.stdout}{done.stderr}")
+        text = made.read_bytes().decode("utf-16")
+        text, swapped = re.subn(r"(?m)^(\s+[^:\r\n]+:\s*).*dumped\.zip\r?$",
+                                lambda match: match.group(1) + NEUTRAL_FOLDER + "\\dumped.zip\r", text)
+        if swapped != 1:
+            sys.exit(f"Format-Hex's Path line wasn't found: {text[:300]!r}")
+        STORED_DIR.mkdir(exist_ok=True)
+        (STORED_DIR / "dumped.zip").write_bytes(data)
+        (STORED_DIR / FORMAT_HEX).write_bytes(text.encode("utf-16"))
+        for name in DUMPS:
+            (STORED_DIR / name).write_bytes((Path(folder) / name).read_bytes())
+    print(f"dumped.zip ({len(data)} bytes) and its dumps: {', '.join([*DUMPS, FORMAT_HEX])}")
+
+
+def data_url_page():
+    """A web page with a PNG in a data: URL. The PNG's flag is in a compressed text chunk, so only the
+    rebuilt PNG shows it."""
+    png = png_bytes(extra=compressed_text_chunk(b"Comment", squeezed(b"sample{png_in_a_web_page}")))
+    return (b'<!DOCTYPE html>\n<html>\n<body>\n<p>Our new logo:</p>\n<img alt="logo" src="data:image/png;base64,'
+            + base64.b64encode(png) + b'">\n</body>\n</html>\n')
+
+
+def binary_digits(data, per_line=8):
+    """Bytes written as groups of 8 binary digits, `per_line` groups a line."""
+    groups = [f"{byte:08b}" for byte in data]
+    return "\n".join(" ".join(groups[start:start + per_line]) for start in range(0, len(groups), per_line)).encode() + b"\n"
+
+
+DUMPED_INSIDE = {"flag.txt": [DUMPED_FLAG.decode()], "blank.bin": []}
+
+SAMPLES += [
+    Sample("dumped.zip", stored("dumped.zip"), "ZIP archive", [], "the zip the stored dumps were made from",
+           inside=DUMPED_INSIDE),
+    Sample("dump_xxd.txt", stored("dump_xxd.txt"), "text", [], "an xxd dump of a zip: rebuilt and scanned",
+           inside={"dump_xxd.zip": [], **DUMPED_INSIDE}),
+    Sample("dump_xxd_plain.txt", stored("dump_xxd_plain.txt"), "text", [], "xxd -p: plain hex, 60 digits a line",
+           inside={"dump_xxd_plain.zip": [], **DUMPED_INSIDE}),
+    Sample("dump_xxd_c_array.txt", stored("dump_xxd_c_array.txt"), "text", [], "xxd -i: the bytes as a C array",
+           inside={"dump_xxd_c_array.zip": [], **DUMPED_INSIDE},
+           # Decode's junk, not a message: ROT47 turns "0x00, " into "_I__[", and the readable score counts the
+           # word I each time it comes (see "Readable junk in hex dumps" under Improvements in PLAN.md)
+           readable=["_I__[ _I__[ _I__[ _I__[ _I__[ _I__[ _I__[ _I__[ _I__[ _I__[ _I__[ _I__[",
+                     "_I_`[ _I__[ _I__[ _I__[ _I__",
+                     "_I__[ _I__[ _I__[ _I_a[ _I__[ _I_a[ _I__[ _Ie5[ _I__[ _I__[ _I__[ _I_6[",
+                     "_I2_[ _I__[ _I__[ _I__[ _I_h[ _I__[ _I__[ _I__[ _I__[ _I__[ _I__[ _I__[",
+                     "[__I_ [__I_ [__I_ [__I_ [__I_ [__I_ [__I_ [__I_ [__I_ [__I_ [__I_ [__I_"]),
+    Sample("dump_hexdump_c.txt", stored("dump_hexdump_c.txt"), "text", [],
+           "hexdump -C, whose * line stands for 8 more lines of zero bytes",
+           inside={"dump_hexdump_c.zip": [], **DUMPED_INSIDE}),
+    Sample("dump_base64.txt", stored("dump_base64.txt"), "text", [], "base64 wrapped at 76 characters",
+           inside={"dump_base64.zip": [], **DUMPED_INSIDE}),
+    Sample("dump_format_hex.txt", stored("dump_format_hex.txt"), "text (UTF-16)", [],
+           "Windows PowerShell's Format-Hex saved with > (UTF-16): it left out the zip's last byte, a 00 on a line "
+           "of its own, which is put back", inside={"dump_format_hex.zip": [], **DUMPED_INSIDE}),
+    Sample("dump_swapped.txt", stored("dump_swapped.txt"), "text", [],
+           "plain hexdump: 2-byte words, each pair of bytes swapped on a PC; refused, never read wrong",
+           # Decode's junk again: ROT47 turns 2 into a, and the word a counts twice (see the C array above)
+           readable=["____`g_ ____ _a__ _a__ e5__ ____ _6__ ___` ____",
+                     "____ `___ __6_ ____ __5e __a_ __a_ ____ _g`____",
+                     "____`a_ ec5a __a` ____ __f_ ____ ___g ____ ____",
+                     "____ ____ g___ ____ _f__ ____ `a__ a5ce _a`____"]),
+    Sample("dump_xxd_e.txt", stored("dump_xxd_e.txt"), "text", [],
+           "xxd -e: each 4-byte group written backwards; refused, never read wrong"),
+    Sample("dump_data_url.html", data_url_page(), "text", [],
+           "a web page with a PNG in a data: URL, the PNG's flag in a compressed text chunk",
+           inside={"dump_data_url.png": ["sample{png_in_a_web_page}"]}),
+    Sample("dump_binary.txt", binary_digits(gzip.compress(squeezed(b"sample{zeros_and_ones_rebuilt}"), mtime=0)), "text",
+           [], "a gzip file written as binary digits, 8 groups a line",
+           inside={"dump_binary.gz": [], "dump_binary": ["sample{zeros_and_ones_rebuilt}"]}),
+    Sample("dump_decimal.txt", str(list(zip_bytes({"flag.txt": squeezed(b"sample{numbers_to_a_zip}")},
+                                                   zipfile.ZIP_DEFLATED))).encode() + b"\n", "text", [],
+           "a zip written as a list of decimal numbers, [80, 75, 3, 4, ...]",
+           inside={"dump_decimal.zip": [], "flag.txt": ["sample{numbers_to_a_zip}"]}),
+]
+
+
 def build(folder=SAMPLES_DIR):
     """Write every sample into the folder and return the folder."""
     folder = Path(folder)
@@ -1952,6 +2089,8 @@ if __name__ == "__main__":
         remake_steghide_samples()
     elif sys.argv[1:] == ["--disk"]:
         remake_disk_samples()
+    elif sys.argv[1:] == ["--dumps"]:
+        remake_dump_samples()
     else:
         target = build(sys.argv[1] if len(sys.argv) > 1 else SAMPLES_DIR)
         print(f"{len(SAMPLES)} samples written to {target}")

@@ -550,7 +550,8 @@ class Options(unittest.TestCase):
         self.assertIn("usage:", err)
 
     def test_both(self):
-        self.assert_rejected(["--pdf", "a.pdf", "--convert", "png", "x.jpg"], "use --pdf or --convert, not both")
+        self.assert_rejected(["--pdf", "a.pdf", "--convert", "png", "x.jpg"],
+                             "use one converter at a time, not --pdf and --convert")   # worded for four since Step 32
 
     def test_text(self):
         self.assert_rejected(["--pdf", "a.pdf", "--text", "abc", "x.jpg"], "--text is for scanning")

@@ -1,8 +1,11 @@
-"""The converters (Step 31): pictures into one PDF, and a picture into another format.
+"""The converters (Step 31): pictures into one PDF, and a picture into another format; and (Step 32) a
+dump back into the file it was made from.
 
     python flagscan.py --pdf notes.pdf page1.png page2.png page10.png
     python flagscan.py --pdf notes.pdf scans\\
     python flagscan.py --convert png photo.webp
+    python flagscan.py --rebuild dump.txt
+    Get-Clipboard | python flagscan.py --rebuild -
 
 Pictures can be named one by one, as a folder (every file directly inside it) or with a wildcard,
 which flagscan expands itself because PowerShell hands "*.png" on as typed. Pages always go in the
@@ -21,9 +24,10 @@ import io
 import os
 import re
 import struct
+import sys
 import zlib
 
-from . import exif, jpeg, pdf
+from . import dumps, exif, jpeg, pdf
 from .filetype import PNG_MAGIC
 
 DEFAULT_DPI = (96.0, 96.0)   # for a picture that doesn't say: Windows' screen, so a screenshot keeps its size on screen
@@ -476,3 +480,85 @@ def change_format(wanted, inputs, say=print):
         raise ConvertError(f"none of these could be saved as {kind}")
     say(f"{made} picture{'s' * (made != 1)} saved as {kind}")
     return 0
+
+
+PIPED = "the piped text"
+
+
+def _read_file(path):
+    with open(path, "rb") as handle:
+        return handle.read()
+
+
+def rebuild(inputs, say=print, piped=None):
+    """Write the file each dump in `inputs` was made from, beside the dump, named after it with the
+    extension of what it is (Step 32). "-" reads piped text and writes pasted.<ext> in the current
+    folder; `piped`, if given, stands in for the pipe. Returns 0, or raises ConvertError when no file
+    was written."""
+    sources = []
+    if "-" in inputs:
+        if piped is None:
+            if sys.stdin is None or sys.stdin.isatty():
+                raise ConvertError("- reads piped text, as in: Get-Clipboard | python flagscan.py --rebuild -")
+            piped = sys.stdin.buffer.read
+        sources.append((PIPED, "pasted", "", piped))
+    for path in collect([item for item in inputs if item != "-"]):
+        sources.append((path, os.path.basename(path), os.path.dirname(path), lambda path=path: _read_file(path)))
+    made = 0
+    for label, name, folder, read in sources:
+        try:
+            data = read()
+        except OSError as problem:
+            say(f"skipped: {label} couldn't be read ({problem.strerror})")
+            continue
+        made += _rebuild_one(label, name, folder, dumps.read(data), say)
+    if not made:
+        raise ConvertError("nothing was rebuilt")
+    if made > 1:
+        say(f"{made} files rebuilt")
+    return 0
+
+
+def _rebuild_one(label, name, folder, reading, say):
+    """Write out the dumps found in one text and report them. Returns how many files were written."""
+    several = len(reading.dumps) > 1
+    if not reading.dumps:
+        found = "no dump that could be read" if reading.unread else "no dump found"
+        say(f"read {label}: {found} in its {reading.lines:,} line{'s' * (reading.lines != 1)}")
+    elif several:
+        say(f"read {label}: {len(reading.dumps)} dumps")
+    indent = "    " if several else "  "
+    made, writes = 0, []
+    for dump in reading.dumps:
+        _, what, extension = dumps.file_kind(dump.data)
+        size = size_text(len(dump.data))
+        if several:
+            say(f"  {dumps.lines_text(dump.first, dump.last)}: {dump.kind}, {size}, {what}")
+        else:
+            count = dump.last - dump.first + 1
+            span = f"{count} line{'s' * (count != 1)}" if dump.whole else dumps.lines_text(dump.first, dump.last)
+            say(f"read {label} as {dump.kind}: {span}, {size}, {what}")
+        for note in dump.notes:
+            say(f"{indent}{note}")
+        wanted = os.path.join(folder, dumps.file_name(name, dump, several, extension))
+        target = free_name(wanted)
+        try:
+            _write_new(target, dump.data)
+        except OSError as problem:
+            writes.append(f"{indent if several else ''}couldn't write {target} ({problem.strerror})")
+        else:
+            made += 1
+            taken = f", as {wanted} already exists" if target != wanted else ""
+            writes.append(f"{indent if several else ''}written to {target}{taken}")
+        if several:
+            say(writes.pop())
+    if reading.dumps and reading.left_out:
+        what = "a dump" if several else "the dump"
+        many = reading.left_out != 1
+        say(f"  {reading.left_out:,} line{'s' * many} that {'are' if many else 'is'}n't part of {what} "
+            f"{'were' if many else 'was'} left out")
+    for item in reading.unread:
+        say(f"  {dumps.lines_text(item.first, item.last)}: {item.what}, not read: {item.reason}")
+    for line in writes:
+        say(line)
+    return made
