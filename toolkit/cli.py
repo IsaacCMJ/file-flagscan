@@ -6,7 +6,7 @@ import re
 import sys
 from dataclasses import replace
 
-from . import convert, encode, export, tools
+from . import asking, convert, encode, export, tools
 from .advisor import RULES
 from .checks import load_checks
 from .config import ConfigError, load_config
@@ -20,6 +20,8 @@ usage:   python flagscan.py <flag prefix> <file> [more files]
 example: python flagscan.py hkcert26 chall.png notes.txt
          python flagscan.py hkcert26 chall.png --profile full
          python flagscan.py hkcert26 --text 'aGtjZXJ0MjZ7...'     scans text you paste, no file needed
+         python flagscan.py     with nothing after it, asks for the flag prefix, then for a file (drag it
+                          into the window) or text, one after another until an empty line
          python flagscan.py hkcert26 chall.png --quiet     shows only the findings, not each step as it runs
          python flagscan.py hkcert26 photo.jpg --passphrase sunset     also tries this steghide passphrase
                                                          (give --passphrase again for more)
@@ -61,18 +63,26 @@ class _Parser(argparse.ArgumentParser):
         raise InputError(message)
 
 
+def prefix_problem(prefix):
+    """What is wrong with a flag prefix, or None when it can be used (Step 35's questions ask again)."""
+    if "{" in prefix or "}" in prefix:
+        bare = prefix.split("{")[0]
+        hint = f": {bare}" if PREFIX.fullmatch(bare) else ""
+        return f"type the flag prefix without the braces{hint}"
+    if os.path.isfile(prefix):
+        return f"the flag prefix is missing ({prefix} is a file, and the prefix comes first)"
+    if not PREFIX.fullmatch(prefix):
+        return f"{prefix} can't be a flag prefix (use letters, digits, _ and - only)"
+    return None
+
+
 def check_input(prefix, files, text=None):
     """Raise InputError unless there is a usable flag prefix and every file exists."""
     if prefix is None:
         raise InputError("nothing was given")
-    if "{" in prefix or "}" in prefix:
-        bare = prefix.split("{")[0]
-        hint = f": {bare}" if PREFIX.fullmatch(bare) else ""
-        raise InputError(f"type the flag prefix without the braces{hint}")
-    if os.path.isfile(prefix):
-        raise InputError(f"the flag prefix is missing ({prefix} is a file, and the prefix comes first)")
-    if not PREFIX.fullmatch(prefix):
-        raise InputError(f"{prefix} can't be a flag prefix (use letters, digits, _ and - only)")
+    problem = prefix_problem(prefix)
+    if problem:
+        raise InputError(problem)
     if not files and text is None:
         raise InputError("no files were given")
     if text is not None and not text.strip():
@@ -267,6 +277,7 @@ def run_converter(args):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
     parser = _Parser(prog="flagscan.py", add_help=False)
     parser.add_argument("-h", "--help", action="store_true")
     parser.add_argument("--demo", action="store_true")  # show one hand-made finding of each kind
@@ -300,12 +311,18 @@ def main(argv=None):
             return 0
         if args.pdf is not None or args.convert is not None or args.rebuild or args.encode is not None:
             return run_converter(args)
-        check_input(args.prefix, args.files, args.text)
+        alone = args.prefix is None and args.text is None   # Step 35: no prefix and no files, perhaps options
+        if not alone:
+            check_input(args.prefix, args.files, args.text)
         if args.json is not None:
             args.json = check_report_name(args.json)
         picked = picked_tools(args)
         if args.passphrase and picked is not None and "steghide" not in picked:
             raise InputError("--passphrase is for steghide, which is off for this scan: add --steghide to use it")
+        if alone:   # the options are checked above, before anything is asked
+            if not asking.at_keyboard():
+                raise InputError("nothing was given")
+            return asking.ask(argv, main, prefix_problem)
     except InputError as problem:
         print(f"error: {problem}\n\n{USAGE}", file=sys.stderr)
         return 2

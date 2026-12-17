@@ -1,0 +1,4 @@
+#!/bin/sh
+# flagscan from any folder (Step 35): with a link to this file in ~/.local/bin, type: flagscan hkcert26 chall.png
+here=$(dirname "$(readlink -f "$0")")
+exec python3 "$here/../flagscan.py" "$@"

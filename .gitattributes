@@ -1,1 +1,3 @@
 * text=auto eol=lf
+# cmd.exe can misread a batch file with LF line endings (Step 35's launcher)
+*.cmd text eol=crlf
