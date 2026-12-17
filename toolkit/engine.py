@@ -24,6 +24,7 @@ from .advisor import advise
 from .checks import default_title
 from .filetype import identify
 from .model import Finding, Kind
+from .tools import CHOICES, TOOLS_BY_NAME
 
 READABLE = "readable: "   # how the decoders' readable results start, whichever check ran them
 
@@ -47,6 +48,47 @@ def sequence_for(type_key, profile, config):
         known = ", ".join(default) or "none"
         raise SequenceError(f"the config has no profile called {profile} (it has: {known})")
     return sequences.get(type_key, {}).get(profile, default[profile])
+
+
+def choose_tools(config, profile, checks, picked):
+    """The config for a scan told which outside tools to use (Step 34b). `picked` holds names from
+    tools.CHOICES: the tools named (--binwalk --zsteg), or none for --no-tools. Each list of `profile`
+    leaves out every check that needs a program not picked, and takes in each check of a tool picked that
+    it doesn't list (zsteg in a quick scan), where the full profile has it. A copy: `config` isn't changed."""
+    allowed = {program for choice in picked for program in CHOICES[choice]}
+
+    def programs(name):
+        return [need for need in checks[name].needs if need in TOOLS_BY_NAME] if name in checks else []
+
+    def runs(name):
+        return all(program in allowed for program in programs(name))
+
+    wanted = [name for name in checks if programs(name) and runs(name)]
+    sequences = {key: dict(lists) for key, lists in config.get("sequence", {}).items()}
+    default = sequences.get("default", {})
+    for lists in sequences.values():
+        if profile not in lists:
+            continue
+        names = [name for name in lists[profile] if runs(name)]
+        references = [lists.get("full", []), default.get("full", []), *lists.values(), *default.values()]
+        for name in wanted:
+            if name not in names:
+                names = _put_in(names, name, references)
+        lists[profile] = names
+    return {**config, "sequence": sequences}
+
+
+def _put_in(names, name, references):
+    """`names` with `name` added just after the check before it in the first reference list that has it
+    (the nearest one `names` has; first of all if none), or at the end when no reference list has it."""
+    for reference in references:
+        if name in reference:
+            for earlier in reversed(reference[:reference.index(name)]):
+                if earlier in names:
+                    at = names.index(earlier) + 1
+                    return names[:at] + [name] + names[at:]
+            return [name] + names
+    return names + [name]
 
 
 def _each_once(findings):

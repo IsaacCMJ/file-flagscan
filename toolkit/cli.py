@@ -4,13 +4,14 @@ import hashlib
 import os
 import re
 import sys
+from dataclasses import replace
 
 from . import convert, encode, export, tools
 from .advisor import RULES
 from .checks import load_checks
 from .config import ConfigError, load_config
 from .demo import demo_findings
-from .engine import SequenceError, profiles, scan
+from .engine import SequenceError, choose_tools, profiles, scan
 from .model import Context, Finding, Kind, Target
 from .report import TerminalReporter
 
@@ -24,6 +25,9 @@ example: python flagscan.py hkcert26 chall.png notes.txt
                                                          (give --passphrase again for more)
          python flagscan.py hkcert26 chall.zip --save     also saves every file found inside, in chall_extracted\\
          python flagscan.py hkcert26 chall.zip --json report.json     also writes the report as data (JSON)
+         python flagscan.py hkcert26 chall.png --no-tools     uses no outside tool: only flagscan's own checks
+         python flagscan.py hkcert26 chall.png --binwalk --zsteg     uses only the outside tools named
+                          (--steghide --zsteg --pngcheck --exiftool --binwalk --sleuthkit --tshark)
          python flagscan.py --list        shows every check and next-move rule
          python flagscan.py --tools       shows which outside tools (steghide, zsteg...) are installed
 
@@ -115,9 +119,15 @@ def list_checks():
         print(f"  {item.name.ljust(width)}  {item.about}")
 
 
-def tools_line():
-    """One line for the top of every scan: which outside tools were found, and where."""
+def tools_line(picked=None):
+    """One line for the top of every scan: which outside tools were found, and where. With tools picked
+    (Step 34b), only theirs, then the others as off for this scan; --no-tools doesn't look for any."""
+    if picked is not None and not picked:
+        return "tools: off for this scan (--no-tools)"
     found = tools.locate_all()
+    if picked is not None:
+        used = {program for choice in picked for program in tools.CHOICES[choice]}
+        found = {name: location for name, location in found.items() if name in used}
     here = [name for name, location in found.items() if location and location.where == "this system"]
     in_wsl = [name for name, location in found.items() if location and location.where == "WSL"]
     missing = [name for name, location in found.items() if location is None]
@@ -125,7 +135,24 @@ def tools_line():
     line = "tools: " + ("; ".join(parts) or "none found")
     if missing:
         line += "; missing: " + ", ".join(missing)
+    off = [choice for choice in tools.CHOICES if picked is not None and choice not in picked]
+    if off:
+        line += "; off for this scan: " + ", ".join(off)
     return line + "  (see --tools)"
+
+
+def tool_options(args):
+    """The tool options typed (Step 34b), the way they are typed: --no-tools, then the tools named."""
+    return (["--no-tools"] if args.no_tools else []) + [f"--{choice}" for choice in tools.CHOICES
+                                                         if getattr(args, choice)]
+
+
+def picked_tools(args):
+    """The outside tools a scan may use (Step 34b): None when no tool option was typed (each tool its profile
+    lists), else the names picked: the tools named, or none for --no-tools alone."""
+    if not tool_options(args):
+        return None
+    return {choice for choice in tools.CHOICES if getattr(args, choice)}
 
 
 def list_tools():
@@ -211,6 +238,8 @@ def run_converter(args):
         raise InputError(f"use one converter at a time, not {' and '.join(chosen)}")
     if args.save or args.json is not None:
         raise InputError(f"{'--save' if args.save else '--json'} is for scanning: the converters write files of their own")
+    if tool_options(args):
+        raise InputError(f"{tool_options(args)[0]} is for scanning: the converters use no outside tools")
     if args.text is not None:
         raise InputError("--text is for scanning: the converters take files"
                          + (" (--rebuild - reads piped text)" if args.rebuild else ""))
@@ -253,6 +282,9 @@ def main(argv=None):
     parser.add_argument("--encode")    # or a text in each encoding
     parser.add_argument("--save", action="store_true")   # Step 34: keep the files found inside
     parser.add_argument("--json")      # and write the report as data
+    parser.add_argument("--no-tools", action="store_true")   # Step 34b: no outside tool in this scan,
+    for choice in tools.CHOICES:                              # or only the ones named (--binwalk --zsteg)
+        parser.add_argument(f"--{choice}", action="store_true")
     parser.add_argument("prefix", nargs="?")
     parser.add_argument("files", nargs="*")
     try:
@@ -271,6 +303,9 @@ def main(argv=None):
         check_input(args.prefix, args.files, args.text)
         if args.json is not None:
             args.json = check_report_name(args.json)
+        picked = picked_tools(args)
+        if args.passphrase and picked is not None and "steghide" not in picked:
+            raise InputError("--passphrase is for steghide, which is off for this scan: add --steghide to use it")
     except InputError as problem:
         print(f"error: {problem}\n\n{USAGE}", file=sys.stderr)
         return 2
@@ -284,8 +319,10 @@ def main(argv=None):
         return 2
 
     checks = load_checks()
+    if picked is not None:   # --no-tools, or tools named: the profile's lists change for this scan
+        context = replace(context, config=choose_tools(context.config, args.profile, checks, picked))
     reporter = TerminalReporter(show_steps=not args.quiet)
-    tools_found = tools_line()
+    tools_found = tools_line(picked)
     reporter.start(args.prefix, tools_found)
     saver = export.Saver(write=args.save)   # without --save it only counts, for the last line
     report = export.JsonReport(args.prefix, args.profile, tools_found) if args.json is not None else None
