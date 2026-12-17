@@ -1,10 +1,11 @@
 """The command line: turns what was typed into a flag prefix and a list of files."""
 import argparse
+import hashlib
 import os
 import re
 import sys
 
-from . import convert, encode, tools
+from . import convert, encode, export, tools
 from .advisor import RULES
 from .checks import load_checks
 from .config import ConfigError, load_config
@@ -21,6 +22,8 @@ example: python flagscan.py hkcert26 chall.png notes.txt
          python flagscan.py hkcert26 chall.png --quiet     shows only the findings, not each step as it runs
          python flagscan.py hkcert26 photo.jpg --passphrase sunset     also tries this steghide passphrase
                                                          (give --passphrase again for more)
+         python flagscan.py hkcert26 chall.zip --save     also saves every file found inside, in chall_extracted\\
+         python flagscan.py hkcert26 chall.zip --json report.json     also writes the report as data (JSON)
          python flagscan.py --list        shows every check and next-move rule
          python flagscan.py --tools       shows which outside tools (steghide, zsteg...) are installed
 
@@ -76,6 +79,24 @@ def check_input(prefix, files, text=None):
     missing = [path for path in files if not os.path.isfile(path)]
     if missing:
         raise InputError("no such file: " + ", ".join(missing))
+
+
+TYPED = "text you typed"   # the name --text's block gets
+
+
+def check_report_name(name):
+    """The file --json should write, or InputError: checked before the scan, not after a long one."""
+    if not name.strip():
+        raise InputError("--json takes the report's name: --json report.json")
+    if os.path.isfile(name) and not name.lower().endswith(".json"):
+        raise InputError(f"--json takes the report's name first, and {name} is a file: --json report.json {name}")
+    wanted = export.report_name(name)
+    if os.path.isdir(wanted):
+        raise InputError(f"--json takes a file name, and {wanted} is a folder")
+    folder = os.path.dirname(wanted)
+    if folder and not os.path.isdir(folder):
+        raise InputError(f"--json: no such folder: {folder}")
+    return wanted
 
 
 def list_checks():
@@ -134,13 +155,15 @@ def _inside(folder, name):
     return os.path.join(folder, os.path.normpath(name))
 
 
-def save_found_files(findings, folder):
+def save_found_files(findings, folder, written=None):
     """Write to disk whatever the checks handed back to save, beside the file being scanned.
 
     Checks never write files themselves; this is the one place that does. Two kinds of finding
     carry a file. Any other finding marked worth saving (a repaired copy, which is also scanned; a
     disk image's timeline, which is not) gets a "saved:" note of its own. A saved file (Kind.SAVED, such as a bit-plane picture) is written
     but not listed one by one: each folder they went into gets a single line instead.
+    `written`, if given, hears {SHA-1 of the bytes: path} for each file written (Step 34's --save
+    doesn't save those again).
     """
     kept, saved_in = [], {}
     for finding in findings:
@@ -155,6 +178,8 @@ def save_found_files(findings, folder):
                 with open(destination, "wb") as handle:
                     handle.write(finding.data.data)
                 saved_in.setdefault(os.path.dirname(destination), []).append(destination)
+                if written is not None:
+                    written[hashlib.sha1(finding.data.data).digest()] = destination
             except OSError as problem:
                 kept.append(Finding(Kind.WARNING, f"could not save {destination}: {problem.strerror}", check="save"))
             continue
@@ -165,6 +190,8 @@ def save_found_files(findings, folder):
                 with open(destination, "wb") as handle:
                     handle.write(finding.data.data)
                 kept.append(Finding(Kind.NOTE, f"saved: {destination}", check="save"))
+                if written is not None:
+                    written[hashlib.sha1(finding.data.data).digest()] = destination
             except OSError as problem:
                 kept.append(Finding(Kind.WARNING, f"could not save {destination}: {problem.strerror}", check="save"))
     for where, files in saved_in.items():
@@ -182,6 +209,8 @@ def run_converter(args):
               if value is not None]
     if len(chosen) > 1:
         raise InputError(f"use one converter at a time, not {' and '.join(chosen)}")
+    if args.save or args.json is not None:
+        raise InputError(f"{'--save' if args.save else '--json'} is for scanning: the converters write files of their own")
     if args.text is not None:
         raise InputError("--text is for scanning: the converters take files"
                          + (" (--rebuild - reads piped text)" if args.rebuild else ""))
@@ -222,6 +251,8 @@ def main(argv=None):
     parser.add_argument("--convert")   # or the format to save each picture again in
     parser.add_argument("--rebuild", action="store_true")   # Step 32: dumps back into files
     parser.add_argument("--encode")    # or a text in each encoding
+    parser.add_argument("--save", action="store_true")   # Step 34: keep the files found inside
+    parser.add_argument("--json")      # and write the report as data
     parser.add_argument("prefix", nargs="?")
     parser.add_argument("files", nargs="*")
     try:
@@ -238,6 +269,8 @@ def main(argv=None):
         if args.pdf is not None or args.convert is not None or args.rebuild or args.encode is not None:
             return run_converter(args)
         check_input(args.prefix, args.files, args.text)
+        if args.json is not None:
+            args.json = check_report_name(args.json)
     except InputError as problem:
         print(f"error: {problem}\n\n{USAGE}", file=sys.stderr)
         return 2
@@ -252,23 +285,48 @@ def main(argv=None):
 
     checks = load_checks()
     reporter = TerminalReporter(show_steps=not args.quiet)
-    reporter.start(args.prefix, tools_line())
+    tools_found = tools_line()
+    reporter.start(args.prefix, tools_found)
+    saver = export.Saver(write=args.save)   # without --save it only counts, for the last line
+    report = export.JsonReport(args.prefix, args.profile, tools_found) if args.json is not None else None
+
+    def show(target, findings, saved_as=None):
+        reporter.file(target, findings)
+        if report is not None:
+            report.add(target, findings, saved_as)
+
+    def scan_and_show(target, folder, named):
+        """Scan a file given (or the text typed), saving what the checks save beside it in `folder`;
+        --save's folder is named after `named` (chall.zip: chall_extracted; the text typed: text_extracted)."""
+        saver.start(named)
+        for examined, findings in scan(target, context, checks, args.profile, progress=reporter):
+            written = {}
+            kept = save_found_files(findings, folder, written)
+            saver.remember(written)
+            saved_as, problems = saver.save(examined)
+            show(examined, kept + problems, saved_as)
+
     for path in args.files:
         try:
             with open(path, "rb") as handle:
                 target = Target(name=path, data=handle.read())
         except OSError as problem:
-            unread = Finding(Kind.WARNING, f"could not read the file: {problem.strerror}")
-            reporter.file(Target(name=path, data=b""), [unread])
+            show(Target(name=path, data=b""), [Finding(Kind.WARNING, f"could not read the file: {problem.strerror}")])
             continue
         if args.demo:
-            reporter.file(target, demo_findings(target, args.prefix))
+            show(target, demo_findings(target, args.prefix))
             continue
-        for examined, findings in scan(target, context, checks, args.profile, progress=reporter):
-            reporter.file(examined, save_found_files(findings, os.path.dirname(path)))
+        scan_and_show(target, os.path.dirname(path), path)
     if args.text is not None:
-        typed = Target(name="text you typed", data=args.text.encode("utf-8"))
-        for examined, findings in scan(typed, context, checks, args.profile, progress=reporter):
-            reporter.file(examined, save_found_files(findings, ""))
-    reporter.summary()
+        scan_and_show(Target(name=TYPED, data=args.text.encode("utf-8")), "", "text")
+    more = saver.lines()
+    if report is not None:
+        try:
+            written_to = report.write(args.json, reporter.files, [reporter.summary_line()] + more)
+        except OSError as problem:
+            reporter.summary(more)
+            print(f"error: couldn't write the report to {args.json}: {problem.strerror}", file=sys.stderr)
+            return 2
+        more.append(f"report written to {written_to}")
+    reporter.summary(more)
     return 0

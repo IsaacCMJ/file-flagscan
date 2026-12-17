@@ -54,7 +54,7 @@ class AfterTheEnd(unittest.TestCase):
     def test_a_flag_shown_in_two_blocks_counts_once(self):
         _, out, _ = run("sample", sample("text_after_png.png"))
         self.assertEqual(out.count("[+] sample{after_the_png_end}"), 2, "in the PNG's block and in the extra data's block")
-        self.assertTrue(out.strip().endswith("1 file scanned, 1 flag"))
+        self.assertIn("1 file scanned, 1 flag", out.splitlines())   # not the last line since Step 34
 
     def test_complete_files_get_no_warning(self):
         _, out, _ = run("sample", sample("whole.png"), sample("whole.jpg"), sample("bundle.zip"), sample("paper.pdf"))

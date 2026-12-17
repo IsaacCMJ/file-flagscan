@@ -42,7 +42,7 @@ class WhatIsInside(unittest.TestCase):
         # the "done when" of Step 16, which needed this step to open the zip
         _, out, _ = run("sample", sample("zip_after_png.png"))
         self.assertEqual(list(blocks(out)), ["zip_after_png.png", "zip_after_png_after_end.zip", "inside.txt"])
-        self.assertTrue(out.strip().endswith("1 file scanned, 1 flag"))
+        self.assertIn("1 file scanned, 1 flag", out.splitlines())   # not the last line since Step 34
 
     def test_three_layers_are_opened_one_after_another(self):
         _, out, _ = run("sample", sample("doll.tar.gz"))
