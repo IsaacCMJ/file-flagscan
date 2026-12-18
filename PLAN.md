@@ -1,6 +1,6 @@
 # CTF Toolkit: build plan
 
-> **Status:** Steps 26 (steghide), 26b (passphrase clues), 27 (exiftool and binwalk), 28 (disk images), 27b (zsteg and pngcheck), 28b (the disk timeline), 29 (network captures), 31 (images to PDF), 32 (dumps to files), 34 (save and export), 34b (choosing the outside tools) and 35 (ease of use) are built and waiting for Isaac's merge, each on top of the one before: merge 26, then 26b, then 27, then 28, then 27b, then 28b, then 29, then 31, then 32, then 34, then 34b, then 35 · **Version:** v0.5 on main (2026-12-03: Steps 23 and 24 and both reviews' fixes merged); v1.0 is finished once the program works right (Isaac's call, 2026-12-17), and reaches main with Steps 26 to 35 · **Last updated:** 2026-12-17
+> **Status:** Steps 26 (steghide), 26b (passphrase clues), 27 (exiftool and binwalk), 28 (disk images), 27b (zsteg and pngcheck), 28b (the disk timeline), 29 (network captures), 31 (images to PDF), 32 (dumps to files), 34 (save and export), 34b (choosing the outside tools) and 35 (ease of use) are built and waiting for Isaac's merge, each on top of the one before: merge 26, then 26b, then 27, then 28, then 27b, then 28b, then 29, then 31, then 32, then 34, then 34b, then 35, then the README (rewritten 2026-12-18, in a pull request of its own) · **Version:** v0.5 on main (2026-12-03: Steps 23 and 24 and both reviews' fixes merged); v1.0 is finished once the program works right (Isaac's call, 2026-12-17), and reaches main with Steps 26 to 35 · **Last updated:** 2026-12-18
 >
 > This is a draft until Isaac says it's theirs. Anything here can be changed.
 
@@ -801,6 +801,7 @@ Isaac decides when one becomes a step.
 | 2026-12-16 | Options typed with flagscan apply to every scan and are checked before anything is asked; piped input keeps `nothing was given`, and the tests' helper tells flagscan no one is at the keyboard unless a test types, so the suite never waits for an answer (it first swapped the input itself, which broke a test that puts in its own) | Claude's choice (the brief's defaults) | 35 |
 | 2026-12-16 | Claude doesn't change Isaac's PATH: the README's Install section has the commands, and the test that runs `flagscan` by name changes only its own PATH | Claude's choice, stated in the brief. A PATH change is Isaac's to make | 35 |
 | 2026-12-17 | Version one (v1.0) is finished once the program works right. With Step 35 every planned step is built and the whole suite passes on Windows, without Pillow and in WSL; what Phase 6's end-of-phase run found is under Improvements | Isaac's choice ("the version one is finished after the program works right") | 35 |
+| 2026-12-18 | The README is rewritten to describe the whole tool: what it does, what it covers and every command, with real output from the samples. It keeps Step 35's Install section and comes in a pull request of its own, on top of Step 35's | Isaac's choice (asked for 2026-12-17; then "make a new pull request") | README |
 
 ## 10. Plan change log
 
