@@ -36,6 +36,20 @@ def _outcome(step):
     return step.message.split(": ", 1)[-1]
 
 
+def said_by(steps):
+    """(check, outcome) for each step line, to know which notes only repeat one."""
+    return {(line.check, _outcome(line)) for line in steps}
+
+
+def listed(findings, said=frozenset()):
+    """The findings a block lists, in the order found: not the next actions (they come last), files
+    saved (the command line sums them up) or steps (shown as the scan went), and not a note that only
+    repeats what its check's step line said (the file type). `said` comes from said_by."""
+    return [finding for finding in findings if finding.kind not in NOT_LISTED
+            and not (finding.kind is Kind.NOTE and (finding.check, finding.message) in said
+                     and not _source(finding))]
+
+
 def _step_colour(step):
     """A step line that found a flag is painted like a flag, one that hit trouble like a warning."""
     result = _outcome(step)
@@ -100,17 +114,14 @@ class TerminalReporter:
                 if finding.kind is Kind.STEP:
                     self.step(target, finding)
         # a note that only repeats what its check's step line already said is left out (the file type)
-        said = {(line.check, _outcome(line)) for line in self.shown} if self.show_steps else set()
-        listed = [finding for finding in findings if finding.kind not in NOT_LISTED
-                  and not (finding.kind is Kind.NOTE and (finding.check, finding.message) in said
-                           and not _source(finding))]
+        shown = listed(findings, said_by(self.shown) if self.show_steps else frozenset())
         actions = [finding for finding in findings if finding.kind is Kind.NEXT]
         progress_shown = self.show_steps and self.shown
-        if progress_shown and (listed or actions):
+        if progress_shown and (shown or actions):
             self._say()   # a blank line between the progress and the results
-        if not progress_shown and not listed and not actions:
+        if not progress_shown and not shown and not actions:
             self._say("  nothing found")
-        for finding in listed:
+        for finding in shown:
             if finding.kind is Kind.FLAG:
                 self.flags.add(finding.message)
             first, *more = finding.message.split("\n")
@@ -126,7 +137,13 @@ class TerminalReporter:
                 self._say(f"      {number}. {action.message}")
         self.current = None
 
-    def summary(self):
+    def summary_line(self):
         flags = _plural(len(self.flags), "flag") if self.flags else "no flags"
+        return f"{_plural(self.files, 'file')} scanned, {flags}"
+
+    def summary(self, more=()):
+        """The last lines: how many files and flags, then `more` (what --save kept, where --json wrote)."""
         self._say()
-        self._say(f"{_plural(self.files, 'file')} scanned, {flags}")
+        self._say(self.summary_line())
+        for line in more:
+            self._say(line)

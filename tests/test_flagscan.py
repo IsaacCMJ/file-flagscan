@@ -171,7 +171,7 @@ class FlagSearch(unittest.TestCase):
     def test_another_prefix_finds_nothing(self):
         _, out, _ = run("academy", *(sample(s.name) for s in make_samples.SAMPLES))
         self.assertNotIn("[+]", out)
-        self.assertTrue(out.strip().endswith("no flags"))
+        self.assertTrue(any(line.endswith(" scanned, no flags") for line in out.splitlines()))   # Step 34 adds a line
 
     def test_flag_shows_where_it_was_found(self):
         _, out, _ = run(PREFIX, sample("plain_flag.txt"))

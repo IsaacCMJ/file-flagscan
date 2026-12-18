@@ -12,6 +12,8 @@ Checks never start a program themselves. They ask this module, which:
   5. deletes the folder again, even after an error.
 A program that isn't installed gives a result saying so, and the check reports "skipped" with the
 install command. A missing, failing or hanging program never stops a scan.
+A scan can be told to use none of them (--no-tools) or only some (--binwalk --zsteg): CHOICES below
+names the programs each option stands for, and the engine leaves the other checks out (Step 34b).
 """
 import functools
 import os
@@ -51,6 +53,11 @@ TOOLS = [
          "get Node.js 24 from nodejs.org or with nvm (Ubuntu's own package is version 22, too old)"),
 ]
 TOOLS_BY_NAME = {tool.name: tool for tool in TOOLS}
+
+# The outside tools a scan can be told to use (Step 34b): an option named after each (--binwalk) picks it,
+# with the programs it stands for, and --no-tools picks none. stegseek and node are never run by a scan.
+CHOICES = {"steghide": ("steghide",), "zsteg": ("zsteg",), "pngcheck": ("pngcheck",), "exiftool": ("exiftool",),
+           "binwalk": ("binwalk",), "sleuthkit": ("mmls", "fls", "tsk_recover"), "tshark": ("tshark",)}
 
 
 @dataclass(frozen=True)

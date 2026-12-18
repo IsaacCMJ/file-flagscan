@@ -2,11 +2,13 @@
 import contextlib
 import hashlib
 import io
+import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 import make_samples
-from toolkit import cli, tools
+from toolkit import asking, cli, tools
 
 _folder = tempfile.TemporaryDirectory(prefix="flagscan-samples-")
 SAMPLES = make_samples.build(_folder.name)  # a fresh copy for every test run, removed afterwards
@@ -61,10 +63,28 @@ def sample(name):
     return str(Path(SAMPLES) / name)
 
 
-def run(*args):
-    """Run flagscan with these arguments. Returns (exit code, what it printed, its error text)."""
+class Keyboard(io.StringIO):
+    """Lines a person types: input() reads them one at a time, and flagscan sees a terminal (Step 35)."""
+
+    def __init__(self, lines):
+        super().__init__("".join(f"{line}\n" for line in lines))
+
+    def isatty(self):
+        return True
+
+
+def run(*args, keyboard=None):
+    """Run flagscan with these arguments. Returns (exit code, what it printed, its error text).
+
+    No one is at the keyboard, so flagscan typed alone never waits for an answer (Step 35), whatever runs
+    the suite; the input itself is left alone, for the tests that put in their own. With `keyboard` (the
+    lines a person types), a terminal holding those lines is the input, for Step 35's questions."""
     out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+    if keyboard is None:
+        stand_in = mock.patch.object(asking, "at_keyboard", lambda stream=None: False)
+    else:
+        stand_in = mock.patch.object(sys, "stdin", Keyboard(keyboard))
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), stand_in:
         code = cli.main([str(arg) for arg in args])
     return code, out.getvalue(), err.getvalue()
 
