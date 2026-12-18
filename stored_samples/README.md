@@ -29,3 +29,20 @@ own, with no partition table.
 To make both again (needs `mke2fs` and `debugfs`, from e2fsprogs, on this system or in WSL):
 
     python make_samples.py --disk
+
+The dumps (Step 32) are of `dumped.zip`, which is kept with them: each dump must rebuild it byte for
+byte, and zlib can compress the same file differently on another machine, so the zip is stored, not
+made. The real tools made them: xxd (`xxd`, `xxd -p`, `xxd -i` and `xxd -e`), hexdump (`hexdump -C`, and
+plain `hexdump`), base64, and Windows PowerShell's `Format-Hex`, saved the way `>` saves it (UTF-16).
+flagscan refuses plain `hexdump` and `xxd -e`: on a PC they show each group of bytes back to front.
+Two things about the Format-Hex one:
+
+- Its Path line is in the language Windows was set to when it was made (`路徑:` on a Windows set to
+  Traditional Chinese), and the folder in it was changed to `C:\ctf`, so no one's own folders end up in git.
+- It has no line for the zip's last byte. Windows PowerShell's `Format-Hex -Path` leaves out a last
+  line that holds a single 00 byte, and the zip is 401 bytes long, so its last line is just that byte.
+  flagscan puts the byte back.
+
+To make them again (needs xxd and hexdump on this system or in WSL, and Windows PowerShell, so Windows):
+
+    python make_samples.py --dumps

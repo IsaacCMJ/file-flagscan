@@ -16,8 +16,10 @@
 # capture from Windows.
 # pngcheck runs on every PNG, about half a second each from Windows (Step 27b).
 # zsteg tries thousands of pixel-bit readings, 2 to 21 seconds a picture from Windows, so full only (Step 27b).
-quick = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives", "disk_image", "network_capture", "exiftool", "binwalk", "pngcheck", "passphrase_clues", "steghide"]
-full = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "pixel_directions", "bit_planes", "flag_search", "strings", "decode", "xor_file", "hidden_files", "archives", "disk_image", "network_capture", "exiftool", "binwalk", "pngcheck", "zsteg", "passphrase_clues", "steghide"]
+# dumps rebuilds a file written out as text (xxd, base64...) and scans it (Step 32): about 2 seconds
+# for a 20 MB word list, which holds none.
+quick = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "bit_planes", "flag_search", "strings", "decode", "dumps", "xor_file", "hidden_files", "archives", "disk_image", "network_capture", "exiftool", "binwalk", "pngcheck", "passphrase_clues", "steghide"]
+full = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "pixel_directions", "bit_planes", "flag_search", "strings", "decode", "dumps", "xor_file", "hidden_files", "archives", "disk_image", "network_capture", "exiftool", "binwalk", "pngcheck", "zsteg", "passphrase_clues", "steghide"]
 
 # What stops a scan from running forever.
 [limits]
