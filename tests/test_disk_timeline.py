@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from tests.helpers import INSTALLED, blocks, run, sample
-from tests.test_disk_image import (DISK, DOS_TABLE, NO_TIME, PREFIX, FakeSleuthKit, check_with, line, listing,
+from tests.test_disk_image import (DISK, DOS_TABLE, NO_TIME, PREFIX, FakeSleuthKit, check_with, line, listing, number_for,
                                    of_kind, scan_with)
 from toolkit import history, timeline
 from toolkit.checks.disk_image import read_listing
@@ -35,12 +35,12 @@ def utc(text):
     return int(datetime.strptime(text, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp())
 
 
-def timed(path, created=None, changed=None, modified=None, size=5, deleted=False, kind="r", number="4", head=None):
+def timed(path, created=None, changed=None, modified=None, size=5, deleted=False, kind="r", number=None, head=None):
     """One line of `fls -z UTC -r -p -l` with times of its own (None: a time the file system doesn't
     keep). fls writes them modified, accessed, changed, created; here modified is the changed time
     unless given, and accessed is the modified time (as on a disk mounted with noatime)."""
     modified = modified or changed
-    head = head or f"{kind}/{kind} {'* ' if deleted else ''}{number}"
+    head = head or f"{kind}/{kind} {'* ' if deleted else ''}{number or number_for(path)}"
     times = "\t".join(f"{time} (UTC)" if time else NO_TIME for time in (modified, modified, changed, created))
     return f"{head}:\t{path}\t{times}\t{size}\t0\t0"
 

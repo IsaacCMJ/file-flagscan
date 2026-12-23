@@ -5,9 +5,13 @@ The last class runs real tools (steghide, exiftool) and is skipped where they ar
 """
 import json
 import os
+import subprocess
 import sys
 import unittest
+from pathlib import Path
 from unittest import mock
+
+import make_samples
 
 from tests.helpers import blocks, run as run_flagscan, sample
 from toolkit import tools
@@ -52,7 +56,7 @@ class Finding(unittest.TestCase):
     def test_every_planned_tool_is_known(self):
         self.assertEqual([tool.name for tool in tools.TOOLS],
                          ["steghide", "stegseek", "zsteg", "pngcheck", "exiftool", "binwalk", "mmls", "fls",
-                          "tsk_recover", "tshark", "node"])
+                          "icat", "tshark", "node"])
 
 
 class Running(unittest.TestCase):
@@ -69,7 +73,7 @@ class Running(unittest.TestCase):
         self.assertEqual(result.files, {"out.txt": b"made"}, "only files the program created come back")
 
     def test_files_written_in_folders_come_back_with_their_folders(self):
-        # tsk_recover copies a disk image's files out with their folders (Step 28)
+        # a program that keeps folders, as tsk_recover did with a disk image's files (Step 28)
         script = ("import os; os.makedirs('out/home/kim'); open('out/home/kim/notes.txt', 'w').write('hi');"
                   "open('out/top.txt', 'w').write('top'); os.makedirs('out/empty')")
         result = self.run_python(script, files={"in.bin": b"disk"})
@@ -129,6 +133,120 @@ class Running(unittest.TestCase):
         self.assertIn("stopped after 120 seconds", warning.message)
 
 
+class SharedPlace(unittest.TestCase):
+    """One folder for several runs on the same files (Step 36: Sleuth Kit on a disk image)."""
+
+    def run_python(self, script, place, args=(), seconds=30):
+        with mock.patch.object(tools, "locate_all", lambda: PYTHON):
+            return tools.run("pytool", ["-c", script, *args], seconds=seconds, place=place)
+
+    def test_its_files_are_written_once_for_every_run(self):
+        script = "import os; print(os.getcwd()); print(open('in.bin').read())"
+        with tools.Place({"in.bin": b"disk"}) as place:
+            first, second = self.run_python(script, place), self.run_python(script, place)
+        self.assertEqual(first.output, second.output, "the same folder, the same file")
+        folder, contents = first.output.split()
+        self.assertEqual(contents, "disk")
+        self.assertFalse(os.path.exists(folder), "removed when the place is closed")
+
+    def test_files_written_in_it_dont_come_back(self):
+        with tools.Place({"in.bin": b"disk"}) as place:
+            result = self.run_python("open('out.txt', 'w').write('made'); print('done')", place)
+        self.assertEqual((result.code, result.files), (0, {}), "what it prints is the way back")
+
+    def test_nothing_is_made_until_a_program_runs(self):
+        with tools.Place({"in.bin": b"disk"}) as place:
+            self.assertEqual(place._made, {})
+
+    def test_without_room_inside_wsl_a_folder_here_is_used(self):
+        with mock.patch.object(tools, "_make_in_wsl", lambda files, seconds: None), tools.Place({"in.bin": b"x"}) as place:
+            folder, in_wsl = place.folder("WSL")
+            self.assertFalse(in_wsl)
+            self.assertEqual(Path(folder, "in.bin").read_bytes(), b"x")
+            self.assertEqual(place.folder("WSL"), (folder, False), "asked once")
+
+    def test_only_a_place_of_its_own_is_ever_removed_inside_wsl(self):
+        with mock.patch.object(tools.subprocess, "run") as started:
+            for folder in ("/tmp", "/", "/tmp/flagscan-abc", "/tmp/flagscan-abcdef/..", "/home/kim"):
+                tools._remove_in_wsl(folder)
+            started.assert_not_called()
+            tools._remove_in_wsl("/tmp/flagscan-a1B2c3")
+            self.assertEqual(started.call_args[0][0], ["wsl.exe", "-e", "rm", "-rf", "--", "/tmp/flagscan-a1B2c3"])
+
+
+class RunEach(unittest.TestCase):
+    """One program run for each of many items, as one command (Step 36: icat for each file of a disk)."""
+
+    ECHO = ("import sys; item = sys.argv[1]; sys.exit(3) if item == 'bad' else None; "
+            "sys.stdout.buffer.write(open('in.bin', 'rb').read() + item.encode())")
+
+    def run_each(self, script, items, seconds=30):
+        with mock.patch.object(tools, "locate_all", lambda: PYTHON), tools.Place({"in.bin": b"disk:"}) as place:
+            return tools.run_each("pytool", ["-c", script], items, place, seconds)
+
+    def test_what_each_run_wrote_comes_back_by_item(self):
+        result = self.run_each(self.ECHO, ["12", "64-128-2"])
+        self.assertEqual((result.ran, result.timed_out), (True, False))
+        self.assertEqual(result.files, {"12": b"disk:12", "64-128-2": b"disk:64-128-2"})
+
+    def test_a_run_that_failed_is_left_out(self):
+        self.assertEqual(self.run_each(self.ECHO, ["1", "bad", "2"]).files, {"1": b"disk:1", "2": b"disk:2"})
+
+    def test_bytes_come_back_exactly(self):
+        script = "import sys; sys.stdout.buffer.write(bytes(range(256)) + b'\\n12 0 5\\n')"
+        self.assertEqual(self.run_each(script, ["a", "b"]).files, {"a": bytes(range(256)) + b"\n12 0 5\n",
+                                                                     "b": bytes(range(256)) + b"\n12 0 5\n"})
+
+    def test_when_the_limit_stops_it_the_runs_before_still_count(self):
+        script = "import sys, time; time.sleep(4) if sys.argv[1] == 'slow' else None; sys.stdout.buffer.write(b'ok')"
+        result = self.run_each(script, ["fast", "slow", "never"], seconds=2)
+        self.assertTrue(result.timed_out)
+        self.assertEqual(result.files, {"fast": b"ok"})
+
+    def test_only_plain_words(self):
+        for item in ("a b", "*", "x;rm", "", "$HOME", "a\nb"):
+            with self.assertRaises(ValueError, msg=item):
+                self.run_each(self.ECHO, [item])
+
+    def test_nothing_to_run(self):
+        result = self.run_each(self.ECHO, [])
+        self.assertEqual((result.ran, result.code, result.files), (True, 0, {}))
+
+    def test_a_missing_tool_runs_nothing(self):
+        with mock.patch.object(tools, "locate_all", lambda: fake_tools()), tools.Place({"in.bin": b"x"}) as place:
+            self.assertFalse(tools.run_each("icat", ["in.bin"], ["5"], place).ran)
+            self.assertEqual(place._made, {}, "no folder made for it")
+
+    def test_reading_what_the_script_wrote(self):
+        out = b"12 0 3\nabc13 1 0\n14 0 0\n15 0 10\npart"
+        self.assertEqual(tools._read_each(out), {"12": b"abc", "14": b""}, "a run cut off part way through is left out")
+
+
+@unittest.skipUnless(tools.locate_all().get("fls") and tools.locate_all()["fls"].where == "WSL",
+                     "needs Sleuth Kit inside WSL")
+class RealPlaceInWsl(unittest.TestCase):
+    """A place inside WSL's own /tmp, with the real Sleuth Kit (Step 36)."""
+
+    def test_the_image_is_copied_in_once_and_removed_afterwards(self):
+        image = make_samples.fat12_image({"a.txt": b"hello\n", "b.txt": b"there\n"})
+        with tools.Place({"in.bin": image}) as place:
+            listing = tools.run("fls", ["-r", "-p", "in.bin"], place=place)
+            folder, in_wsl = place.folder("WSL")
+            numbers = [line.split()[1].rstrip(":") for line in listing.output.splitlines() if line.startswith("r/r")]
+            copied = tools.run_each("icat", ["in.bin"], numbers, place)
+        self.assertTrue(in_wsl)
+        self.assertRegex(folder, r"^/tmp/flagscan-[A-Za-z0-9]{6}$")
+        self.assertEqual(sorted(copied.files.values()), [b"hello\n", b"there\n"])
+        self.assertNotEqual(subprocess.run(["wsl.exe", "-e", "test", "-e", folder]).returncode, 0, "removed")
+
+    def test_without_room_in_wsls_tmp_it_still_works_from_a_folder_here(self):
+        image = make_samples.fat12_image({"a.txt": b"hello\n"})
+        with mock.patch.object(tools, "WSL_SPARE", 1 << 60), tools.Place({"in.bin": image}) as place:
+            listing = tools.run("fls", ["-r", "-p", "in.bin"], place=place)
+            self.assertFalse(place.folder("WSL")[1])
+        self.assertIn("a.txt", listing.output)
+
+
 class CommandLine(unittest.TestCase):
     def test_tools_option_lists_every_tool(self):
         with mock.patch.object(tools, "locate_all", lambda: fake_tools(steghide="WSL")):
@@ -144,7 +262,7 @@ class CommandLine(unittest.TestCase):
         with mock.patch.object(tools, "locate_all", lambda: found):
             _, out, _ = run_flagscan("sample", sample("plain_flag.txt"))
         self.assertEqual(out.splitlines()[1], "tools: binwalk (this system); steghide, exiftool (WSL); "
-                                              "missing: stegseek, zsteg, pngcheck, mmls, fls, tsk_recover, tshark, node  "
+                                              "missing: stegseek, zsteg, pngcheck, mmls, fls, icat, tshark, node  "
                                               "(see --tools)")
 
     def test_nothing_installed(self):

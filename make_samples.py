@@ -1728,6 +1728,35 @@ SAMPLES += [
            profile="full"),
 ]
 
+# in disk_carving.img's free space (Step 36): only cutting them out finds their flags
+CARVING_PNG = png_bytes(12, 12, extra=compressed_text_chunk(b"Comment", b"sample{carved_from_free_space}"))
+CARVING_ZIP = zip_bytes({"flag.txt": b"sample{a_zip_in_free_space}\n"}, zipfile.ZIP_DEFLATED)
+
+
+def carving_disk():
+    """Step 36: a FAT disk holding two pictures and a zip as files (one picture deleted, so it comes
+    back), and in its free space a picture and a zip that only cutting out finds: the picture's flag is
+    in a compressed text chunk, the zip's is compressed, and over 64 KB of the disk follow the zip."""
+    files = {"photos/cat.png": png_bytes(24, 24), "docs/notes.zip": zip_bytes({"todo.txt": b"sample{zipped_on_the_disk}\n"},
+                                                                                  zipfile.ZIP_DEFLATED),
+             "photos/old.png": png_bytes(20, 12)}
+    image = bytearray(fat12_image(files, deleted=["photos/old.png"]))
+    image[0x20000:0x20000 + len(CARVING_PNG)] = CARVING_PNG
+    image[0x30000:0x30000 + len(CARVING_ZIP)] = CARVING_ZIP
+    return bytes(image)
+
+
+SAMPLES += [
+    Sample("disk_carving.img", carving_disk(), "FAT12 file system", [],
+           "the files on a disk are scanned once: hidden files and binwalk leave them to the disk check and name "
+           "them, while the picture and the zip in free space are still cut out, each stopping where it ends "
+           "(cut to the end of the disk, the zip couldn't be opened). No flag is in the raw bytes: one is zipped "
+           "on the disk, one in a picture's compressed text, one zipped in free space",
+           inside={"todo.txt": ["sample{zipped_on_the_disk}"], "disk_carving_0x20000.png": ["sample{carved_from_free_space}"],
+                   "flag.txt": ["sample{a_zip_in_free_space}"]}, needs="sleuthkit"),
+]
+
+
 # Step 28b: an ext4 file system on its own (no partition table) whose times tell a story: the disk
 # check's timeline points out the two groups apart from the install, shows the shell history and the
 # log's lines about logins, and names the draft whose name is gone (made with debugfs, stored)
