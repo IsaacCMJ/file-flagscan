@@ -408,18 +408,20 @@ def pieces(data, limit=DEFAULT_PIECES):
 
 
 EVERY_PIECE_BELOW = 1_000_000   # a text smaller than this (in bytes) has all its pieces listed and counted
-_LINE = re.compile(rb"([^\r\n]*)(?:\r\n|\r|\n)")
+_BREAK = re.compile(rb"\r\n|\r|\n")
 
 
 def _lines(data):
     """The lines of a text one at a time, split where bytes.splitlines() splits, without making
-    them all at once (rockyou.txt has 14 million)."""
-    end = 0
-    for match in _LINE.finditer(data):
-        yield match.group(1)
-        end = match.end()
-    if end < len(data):
-        yield data[end:]
+    them all at once (rockyou.txt has 14 million). It looks for each line break, not for each line
+    (Step 39): a pattern for a whole line read the rest of a text with no break again from every place
+    in it, so a 1.6 MB log written on one line took 5.7 hours."""
+    start = 0
+    for match in _BREAK.finditer(data):
+        yield data[start:match.start()]
+        start = match.end()
+    if start < len(data):
+        yield data[start:]
 
 
 def line_count(data):

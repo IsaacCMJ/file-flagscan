@@ -11,6 +11,7 @@ its own, with its own branch and pull request; when one is built, its lines move
 | 36. Faster disk images | A disk's files are copied out once, by one `icat` run per partition, from one copy of the image, and each byte of the disk is scanned once |
 | 37. Archive pieces stop at their end | A gzip, bzip2, xz, tar or 7-Zip found inside another file is cut out where it ends, not at the end of the file it's in |
 | 38. A brief and a detailed scan | `--brief` takes a first look in seconds with flagscan's own checks; `--detailed` runs every check with bigger limits and follows every file inside |
+| 39. One long line | A text written on one long line is split into lines at once: a 1.6 MB one took 5.7 hours |
 
 ### Step 36: faster disk images
 
@@ -49,11 +50,16 @@ its own, with its own branch and pull request; when one is built, its lines move
   246.5 s, and found 96 of its 112 flags. The 16 it missed are found by outside programs (steghide, tshark,
   exiftool, binwalk, Sleuth Kit).
 
+### Step 39: one long line
+
+- Decode splits a big text (1 MB or more) into lines one at a time. It matched each line with a pattern, which
+  on a line with no break read the rest of the text again from every place in it: a 40 KB line took 12 s, a
+  1.6 MB log written on one line 5.7 hours. It now looks for each line break: the same log takes 5.4 s.
+
 ## Next
 
 Built, each in a pull request of its own, to be merged in this order:
 
-- **39. One long line:** a 1.6 MB text written on one line took 5.7 hours, in decode's line splitter.
 - **40. Faster signature search:** hidden files' search for files inside read about 7 MB a second.
 - **41. GIF pieces stop at their end:** a GIF found inside another file ran to the end of that file.
 
