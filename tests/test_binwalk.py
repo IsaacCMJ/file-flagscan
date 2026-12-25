@@ -17,7 +17,8 @@ import make_samples
 from tests.helpers import INSTALLED, blocks, run, sample
 from tests.test_tools import fake_tools
 from toolkit import checks, tools
-from toolkit.checks.binwalk import gzip_end, read_table, sevenzip_end, stream_end, tar_end
+from toolkit.checks.binwalk import read_table
+from toolkit.checks.hidden_files import gzip_end, sevenzip_end, stream_end, tar_end
 from toolkit.config import load_config
 from toolkit.model import Context, Finding, Kind, Target
 from toolkit.tools import Result
@@ -208,11 +209,19 @@ class NewFinds(unittest.TestCase):
         self.assertEqual(notes(findings), ["binwalk: bzip2 compressed data, block size = 900k (at 0x190)"])
         [piece] = cut_out(findings)
         self.assertEqual(piece.name, "bzip2_inside_binwalk_0x190.bz2")
-        self.assertEqual(piece.data, data[400:], "from where it starts to the end of the file")
+        self.assertEqual(piece.data, BZIP2, "from where it starts to where the bzip2 stream ends (Step 37)")
         self.assertEqual(piece.skip_checks, ("hidden_files", "binwalk"), "its bytes were all searched already")
         self.assertIn("binwalk at offset 0x190", piece.origin)
         self.assertIn("cut out: bzip2_inside_binwalk_0x190.bz2",
                       [finding.message for finding in findings if finding.kind is Kind.DATA])
+
+    def test_xz_and_tar_pieces_stop_where_they_end(self):
+        # Step 37: an archive binwalk finds is cut out up to its end, not to the end of the file
+        packed, tar = lzma.compress(b"a note squeezed with xz\n"), make_samples.tar_bytes({"note.txt": b"a note\n"})
+        data = make_samples.unreadable(300) + packed + make_samples.unreadable(100) + tar + make_samples.unreadable(50)
+        at = 300 + len(packed) + 100
+        findings = check_with(table((300, "xz compressed data"), (at, "POSIX tar archive (GNU)")), data)
+        self.assertEqual([piece.data for piece in cut_out(findings)], [packed, tar[:1024]])
 
     def test_a_find_flagscan_cant_open_is_only_noted(self):
         data = make_samples.unreadable(300) + b"\x5d\x00\x00\x80\x00" + make_samples.unreadable(50)

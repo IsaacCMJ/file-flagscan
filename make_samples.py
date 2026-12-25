@@ -2104,6 +2104,18 @@ SAMPLES += [
 ]
 
 
+# Step 37: a gzip has no end marker, so a gzip cut out of other data ran on to the end of it; now it is
+# unpacked to find where it ends
+GZIP_INSIDE = gzip.compress(b"a note squeezed with gzip: sample{gzip_cut_where_it_ends}\n" * 3, mtime=0)
+
+SAMPLES += [
+    Sample("gzip_inside.dat", unreadable(300) + GZIP_INSIDE + unreadable(200), "unknown data", [],
+           "a gzip in the middle of other data: hidden files cuts it out where the gzip ends, found by unpacking it, "
+           "not at the end of the file",
+           inside={"gzip_inside_0x12c": ["sample{gzip_cut_where_it_ends}"]}),
+]
+
+
 def build(folder=SAMPLES_DIR):
     """Write every sample into the folder and return the folder."""
     folder = Path(folder)

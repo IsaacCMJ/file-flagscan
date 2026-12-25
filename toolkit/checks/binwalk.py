@@ -36,7 +36,8 @@ knows about this file, and left out when it is:
 Every other find gets a note, and what flagscan can open itself (a bzip2 stream, a tar, a picture)
 is also cut out from where it starts to the end of the file and scanned as its own block (Isaac's
 choice "note + scan what it opens"), at most 20 per file ('hidden' under [limits]). A PNG, JPEG or
-zip piece stops where that file really ends (Step 36).
+zip piece stops where that file really ends (Step 36), and a gzip, bzip2, xz, tar or 7z piece where
+the archive ends, or where unpacking stopped (Step 37).
 
 A piece cut out of a file binwalk already read isn't read again: its bytes were searched as part
 of that file, so binwalk would only repeat the same finds. Such pieces (hidden-files' finds, a
@@ -45,21 +46,15 @@ JPEG's odd segments, binwalk's own cut-outs) say so with "hidden_files" in their
 binwalk runs through the tool adapter (toolkit/tools.py), here or inside WSL, on every file in
 every scan (Isaac's choice): about 1.5 seconds each from Windows, 1.1 seconds in WSL.
 """
-import bz2
-import io
-import lzma
 import os
 import re
-import struct
-import tarfile
-import zlib
 
 from .. import tools
 from ..filetype import identify
 from ..model import Finding, Kind, Target
 from . import check, step
 from .archives import DEFAULT_UNPACK_MB
-from .hidden_files import ARCHIVES, DEFAULT_MAX_HIDDEN, END_FINDERS, disk_files, piece, skipped_names
+from .hidden_files import ARCHIVE_ENDS, ARCHIVES, DEFAULT_MAX_HIDDEN, END_FINDERS, disk_files, piece, skipped_names
 
 ROW = re.compile(r"^(\d+)\s+0x[0-9A-Fa-f]+\s+(\S.*?)\s*$", re.MULTILINE)   # DECIMAL  HEXADECIMAL  DESCRIPTION
 HEADER = "DESCRIPTION"   # binwalk prints its table's header even when it finds nothing (an empty file too)
@@ -83,7 +78,6 @@ WINDOW = 65536   # enough of a file's first bytes for identify() to name its typ
 # The advice in flagscan.toml that this check carries out: "binwalk <file>", but not "binwalk -e",
 # which saves what it finds to disk (see ALREADY_DONE_BY in advisor.py).
 RUN_IT = re.compile(r":\s*binwalk\s+(?!-e\b)")
-PIECE_IN, PIECE_OUT = 65536, 1 << 20   # how a stream is fed in, and let out, while looking for its end
 
 
 def read_table(output):
@@ -107,77 +101,14 @@ def _found_by_hidden_files(target, context):
     return offsets
 
 
-def gzip_end(data, cap):
-    """Where the gzip stream at the start of `data` ends. It is unpacked a piece at a time and the
-    output thrown away: only the end is wanted. None if it is damaged, cut short, or unpacks to
-    more than `cap` bytes (then the archives check didn't open it either)."""
-    worker, view, fed, made = zlib.decompressobj(16 + zlib.MAX_WBITS), memoryview(data), 0, 0
-    try:
-        while fed < len(data) and not worker.eof and made <= cap:
-            piece = view[fed:fed + PIECE_IN]
-            fed += len(piece)
-            made += len(worker.decompress(piece, PIECE_OUT))
-            while worker.unconsumed_tail and not worker.eof and made <= cap:
-                made += len(worker.decompress(worker.unconsumed_tail, PIECE_OUT))
-    except zlib.error:
-        return None
-    return fed - len(worker.unused_data) if worker.eof and made <= cap else None
-
-
-def stream_end(data, cap, make):
-    """The same for a bzip2 or xz stream (`make` gives the decompressor)."""
-    worker, view, fed, made = make(), memoryview(data), 0, 0
-    try:
-        while not worker.eof and made <= cap:
-            if worker.needs_input:
-                if fed >= len(data):
-                    return None   # cut short
-                piece = view[fed:fed + PIECE_IN]
-                fed += len(piece)
-            else:
-                piece = b""   # more output is waiting for the input already given
-            made += len(worker.decompress(piece, PIECE_OUT))
-    except (OSError, EOFError, lzma.LZMAError):
-        return None
-    return fed - len(worker.unused_data) if worker.eof and made <= cap else None
-
-
-def tar_end(data):
-    """Where a tar's last member ends (only zeros follow, up to the end of the archive). None if the
-    headers can't be followed."""
-    try:
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
-            archive.getmembers()
-            return archive.offset
-    except (tarfile.TarError, EOFError, OSError, ValueError):
-        return None
-
-
-def sevenzip_end(data):
-    """Where a 7z archive ends: its first 32 bytes say where its last header starts and how long it is."""
-    if len(data) < 32:
-        return None
-    next_offset, next_size = struct.unpack_from("<QQ", data, 12)
-    end = 32 + next_offset + next_size
-    return end if end <= len(data) else None
-
-
-ARCHIVE_ENDS = {   # where an archive ends, for the types hidden-files' END_FINDERS don't cover
-    "gz": gzip_end,
-    "bz2": lambda data, cap: stream_end(data, cap, bz2.BZ2Decompressor),
-    "xz": lambda data, cap: stream_end(data, cap, lzma.LZMADecompressor),
-    "tar": lambda data, cap: tar_end(data),
-    "7z": lambda data, cap: sevenzip_end(data),
-}
-
-
 def _extent(data, start, type_key, cap):
     """Where a known file of this type that starts at `start` really ends; the end of the data
-    when that can't be worked out."""
+    when that can't be worked out. An archive's end is worked out in a view of the data, which
+    copies nothing (ARCHIVE_ENDS, in hidden_files.py since Step 37)."""
     if type_key in END_FINDERS:
         end = END_FINDERS[type_key](data[start:])
     elif type_key in ARCHIVE_ENDS:
-        end = ARCHIVE_ENDS[type_key](data[start:], cap)
+        end = ARCHIVE_ENDS[type_key](memoryview(data)[start:], cap)
     else:
         end = None
     return start + end if end else len(data)

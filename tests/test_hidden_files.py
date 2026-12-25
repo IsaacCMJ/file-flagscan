@@ -1,13 +1,21 @@
 """Tests for Step 16: files inside files, and data after a file's official end. Since Step 36, a
 piece cut out stops where its file ends (PNG, JPEG, zip), and on a disk image the files the disk
-image check scans aren't cut out again."""
+image check scans aren't cut out again; since Step 37, an archive piece stops where the archive
+ends, or where unpacking stopped."""
+import bz2
+import gzip
+import lzma
+import struct
 import tempfile
 import unittest
 import zipfile
+import zlib
 from pathlib import Path
+from unittest import mock
 
 import make_samples
 from tests.helpers import blocks, run, sample
+from tests.test_archives import flags_in
 from toolkit.checks import hidden_files as hidden
 from toolkit.checks import load_checks
 from toolkit.model import Context, Finding, Kind, Target
@@ -164,6 +172,94 @@ class PieceEnds(unittest.TestCase):
             _, out, _ = run("sample", path)
         self.assertIn("[+] sample{cut_where_the_zip_ends}", out)
         self.assertNotIn("can't be opened", out)
+
+
+class ArchivePieceEnds(unittest.TestCase):
+    """An archive piece stops where the archive ends (Step 37). A gzip has no end marker, so it is
+    unpacked to find it; one whose end isn't found stops where unpacking stopped (Isaac's choice)."""
+
+    NOTE = b"a note squeezed for Step 37\n" * 40
+
+    def test_a_gzip_stops_where_it_ends(self):
+        packed = gzip.compress(self.NOTE, mtime=0)
+        self.assertEqual(pieces(make_samples.unreadable(100) + packed + make_samples.unreadable(5000)), [packed])
+
+    def test_done_when_the_sample_is_cut_out_as_its_gzip(self):
+        # Step 37's "done when": a gzip carved out of other data is exactly that gzip
+        self.assertEqual(pieces(Path(sample("gzip_inside.dat")).read_bytes()), [make_samples.GZIP_INSIDE])
+        _, out, _ = run("sample", sample("gzip_inside.dat"), "--no-tools")
+        self.assertEqual(flags_in(blocks(out)["gzip_inside_0x12c"]), ["sample{gzip_cut_where_it_ends}"])
+
+    def test_a_gzip_of_two_members_ends_after_the_first(self):
+        # each member has its own signature, so the second is a piece of its own
+        first, second = gzip.compress(b"first\n", mtime=0), gzip.compress(b"second\n", mtime=0)
+        data = make_samples.unreadable(100) + first + second + make_samples.unreadable(50)
+        self.assertEqual(pieces(data), [first, second])
+
+    def test_a_7z_stops_where_it_ends(self):
+        # its first 32 bytes say where its last header starts (20 bytes on) and how long it is (10 bytes)
+        seven = (b"7z\xbc\xaf\x27\x1c\x00\x04" + bytes(4) + struct.pack("<QQ", 20, 10) + bytes(4)
+                 + make_samples.unreadable(30))
+        self.assertEqual(pieces(make_samples.unreadable(100) + seven + make_samples.unreadable(300)), [seven])
+        self.assertEqual(pieces(make_samples.unreadable(100) + seven[:40]), [seven[:40]],
+                         "its last header would be past the end of the data: to the end, where reading stopped")
+
+    def test_a_damaged_gzip_stops_where_unpacking_stopped(self):
+        packed = gzip.compress(self.NOTE, mtime=0)
+        broken = packed[:10] + b"\x07" + packed[11:]   # its first block says it is of a type that doesn't exist
+        self.assertEqual(pieces(make_samples.unreadable(100) + broken + make_samples.unreadable(500)), [broken[:11]],
+                         "just after the byte where the damage showed")
+
+    def test_a_gzip_whose_checksum_is_wrong_keeps_its_length(self):
+        packed = gzip.compress(self.NOTE, mtime=0)
+        edited = packed[:-8] + bytes(4) + packed[-4:]   # its CRC32, then the 4 bytes of its length
+        self.assertEqual(pieces(make_samples.unreadable(100) + edited + make_samples.unreadable(500)), [edited])
+
+    def test_a_gzip_cut_short_runs_to_the_end(self):
+        packed = gzip.compress(self.NOTE, mtime=0)[:-10]
+        self.assertEqual(pieces(make_samples.unreadable(100) + packed), [packed])
+
+    def test_a_gzip_that_unpacks_to_too_much_stops_where_the_limit_was_met(self):
+        bomb = gzip.compress(bytes(3 << 20), mtime=0)   # 3 MB of zeros, a few KB packed
+        with mock.patch.object(hidden, "UNPACK_FOR_END", 1 << 20):
+            [cut] = pieces(make_samples.unreadable(100) + bomb + make_samples.unreadable(50))
+        self.assertTrue(bomb.startswith(cut) and len(cut) < len(bomb))
+        self.assertGreater(len(zlib.decompressobj(31).decompress(cut)), 1 << 20, "more than the limit came out")
+
+    def test_a_chance_signature_in_random_data_is_cut_short(self):
+        # gzip's 4 signature bytes turn up by chance in big random or compressed data: unpacking what
+        # follows them fails within a few bytes, so the piece is that small, not the rest of the file
+        data = make_samples.unreadable(100) + b"\x1f\x8b\x08\x00" + make_samples.unreadable(100000)
+        [cut] = pieces(data)
+        self.assertLess(len(cut), 1000)
+
+    def test_the_captures_broken_gzip(self):
+        # the gzip downloaded in capture_traffic.pcapng is broken up by packet headers: unpacking it
+        # stops at its checksum, 33 bytes in, so the piece is 37 bytes, not the 15,273 to the end
+        data = Path(sample("capture_traffic.pcapng")).read_bytes()
+        self.assertEqual(len(hidden.piece(data, 0x737, "gz")), 37)
+
+    def test_bzip2_and_xz(self):
+        for name, packed, make in (("bz2", bz2.compress(self.NOTE), bz2.BZ2Decompressor),
+                                   ("xz", lzma.compress(self.NOTE), lzma.LZMADecompressor)):
+            with self.subTest(name=name):
+                data = make_samples.unreadable(10) + packed + make_samples.unreadable(300)
+                self.assertEqual(hidden.piece(data, 10, name), packed)
+                self.assertEqual(hidden.stream_stop(packed[:-3], make), len(packed) - 3, "cut short: to the end")
+                broken = bytearray(packed)
+                broken[len(broken) // 2] ^= 0xFF
+                self.assertLess(hidden.stream_stop(bytes(broken) + make_samples.unreadable(5000), make), len(packed) + 5000)
+
+    def test_a_tar_stops_after_its_last_member(self):
+        tar = make_samples.tar_bytes({"note.txt": b"a note\n"})
+        self.assertEqual(hidden.piece(b"x" * 7 + tar + b"more", 7, "tar"), tar[:1024],
+                         "one header block and one data block: GNU tar reads it without the zeros after them")
+        self.assertEqual(len(hidden.piece(b"x" * 7 + b"\x01" * 600, 7, "tar")), 512,
+                         "a first header that can't be read: its block")
+
+    def test_other_kinds_still_run_to_the_end(self):
+        data = b"x" * 7 + b"GIF89a" + make_samples.unreadable(300)
+        self.assertEqual(hidden.piece(data, 7, "gif"), data[7:])
 
 
 def on_disk(image, files):

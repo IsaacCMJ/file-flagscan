@@ -9,16 +9,27 @@ data, and the engine scans it as its own block.
 A piece cut out at a signature stops where that file really ends, for the formats that say where
 (a PNG after IEND, a JPEG after FF D9, a zip after its end record), in every kind of file (Step
 36). Before, each piece ran to the end of the file it was cut from: three pictures on a 360 KB
-disk made three pieces of about 360 KB, each scanned in full. Other pieces still run to the end.
+disk made three pieces of about 360 KB, each scanned in full.
+
+An archive piece stops where the archive ends too (Step 37): a gzip or 7z here, and the bzip2,
+xz and tar pieces binwalk cuts out. A compressed stream has no end marker, so it is unpacked, up
+to 1 GB, with the output thrown away; one that is damaged, cut short or bigger stops where
+unpacking stopped (Isaac's choice). On a 210 MB disk, 35 gzip pieces had taken 5.9 GB, for
+0.15 MB of gzips. Other pieces (GIF, PDF, ELF, RAR, SQLite) still run to the end.
 
 On a disk image, the disk image check (which runs first) scans each file on the disk itself. A
 signature inside one of those files isn't cut out again: one note names them (Step 36). See
 DiskFiles below for how a file is found in the image.
 """
 import bisect
+import bz2
+import io
+import lzma
 import os
 import re
 import struct
+import tarfile
+import zlib
 
 from ..filetype import identify
 from ..jpeg import EOI, SOS, walk
@@ -112,12 +123,129 @@ def zip_piece_end(data):
 PIECE_ENDS = {"png": png_end, "jpg": jpeg_end, "zip": zip_piece_end}
 WINDOWS = (1 << 20, 1 << 24, 1 << 28)   # how much is looked through for an end, a step at a time
 
+# Where an archive ends. A compressed stream (gzip, bzip2, xz) has no end marker: only unpacking it
+# shows where it ends, so it is unpacked a piece at a time and the output thrown away. These were the
+# binwalk check's (Step 27), which uses them to tell what is inside an archive; since Step 37 they
+# also cut archive pieces.
+PIECE_IN, PIECE_OUT = 65536, 1 << 20   # how a stream is fed in, and let out, while looking for its end
+UNPACK_FOR_END = 1 << 30   # how much a piece's stream may unpack while its end is looked for (Step 37: 1 GB)
+BROKEN = (zlib.error, OSError, EOFError, lzma.LZMAError)   # what the decompressors raise on damaged data
+
+
+def _gzip():
+    return zlib.decompressobj(16 + zlib.MAX_WBITS)   # one gzip member, its header and trailer checked too
+
+
+def _unpack(view, make, cap, slowly=None):
+    """Unpack the stream at the start of `view` with a new decompressor from `make`, throwing the
+    output away, and say where it stopped: (where, why, made, last). `why` is "end" (the stream
+    ends at `where`), "short" (the data ran out first), "cap" (more than `cap` bytes came out) or
+    "damaged" (the decompressor found damage in what it was fed last, which starts at `last`). From
+    `slowly` on, 64 KB are fed a byte at a time, so that damage can be placed to the byte."""
+    worker, fed, made, last = make(), 0, 0, 0
+    tail = hasattr(worker, "unconsumed_tail")   # zlib hands back what it didn't take in; bzip2 and xz keep it
+    while fed < len(view):
+        size = PIECE_IN
+        if slowly is not None and fed < slowly + PIECE_IN:
+            size = min(PIECE_IN, slowly - fed) if fed < slowly else 1
+        last, chunk = fed, view[fed:fed + size]
+        fed += len(chunk)
+        try:
+            made += len(worker.decompress(chunk, PIECE_OUT))
+            while not worker.eof and made <= cap and (worker.unconsumed_tail if tail else not worker.needs_input):
+                made += len(worker.decompress(worker.unconsumed_tail if tail else b"", PIECE_OUT))
+        except BROKEN as problem:
+            if "incorrect data check" in str(problem):
+                fed += 4   # a gzip whose checksum is wrong: the 4 bytes after it, its length, still belong to it
+            return min(fed, len(view)), "damaged", made, last
+        if worker.eof:
+            return fed - len(worker.unused_data), "end", made, last
+        if made > cap:
+            return fed - (len(worker.unconsumed_tail) if tail else 0), "cap", made, last
+    return len(view), "short", made, last
+
+
+def stream_end(data, cap, make):
+    """Where the bzip2 or xz stream at the start of `data` ends (`make` gives the decompressor). None
+    if it is damaged, cut short, or unpacks to more than `cap` bytes (then the archives check didn't
+    open it either)."""
+    where, why, made, _ = _unpack(memoryview(data), make, cap)
+    return where if why == "end" and made <= cap else None
+
+
+def gzip_end(data, cap):
+    """The same for a gzip stream."""
+    return stream_end(data, cap, _gzip)
+
+
+def stream_stop(data, make, cap=None):
+    """Where a piece holding the stream at the start of `data` stops (Step 37): where the stream ends,
+    or else where unpacking stopped (Isaac's choice): just after the byte that showed damage, where
+    more than `cap` bytes (UNPACK_FOR_END unless given) had come out, or the end of the data for a
+    stream cut short."""
+    cap = UNPACK_FOR_END if cap is None else cap
+    view = memoryview(data)
+    where, why, _, last = _unpack(view, make, cap)
+    if why == "damaged":   # again, with what was fed last going in a byte at a time, to find the very byte
+        where, _, _, _ = _unpack(view, make, cap, slowly=last)
+    return where
+
+
+def tar_end(data):
+    """Where a tar's last member ends (only zeros follow, up to the end of the archive). None if the
+    headers can't be followed."""
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+            archive.getmembers()
+            return archive.offset
+    except (tarfile.TarError, EOFError, OSError, ValueError):
+        return None
+
+
+def tar_stop(data):
+    """Where a tar piece stops: after the last member whose header can be read (reading stops at a
+    damaged header), or after the first header's block when even that one can't be read."""
+    return tar_end(data) or min(512, len(data))
+
+
+def sevenzip_end(data):
+    """Where a 7z archive ends: its first 32 bytes say where its last header starts and how long it is."""
+    if len(data) < 32:
+        return None
+    next_offset, next_size = struct.unpack_from("<QQ", data, 12)
+    end = 32 + next_offset + next_size
+    return end if end <= len(data) else None
+
+
+def sevenzip_stop(data):
+    """Where a 7z piece stops: where the archive ends, or the end of the data when it is cut short."""
+    return sevenzip_end(data) or len(data)
+
+
+ARCHIVE_ENDS = {   # where an archive ends, or None: binwalk's check, for the types END_FINDERS don't cover
+    "gz": gzip_end,
+    "bz2": lambda data, cap: stream_end(data, cap, bz2.BZ2Decompressor),
+    "xz": lambda data, cap: stream_end(data, cap, lzma.LZMADecompressor),
+    "tar": lambda data, cap: tar_end(data),
+    "7z": lambda data, cap: sevenzip_end(data),
+}
+# Where an archive piece stops (Step 37): its end, or where unpacking stopped. Looked for once, in a
+# view of the rest of the data (a view copies nothing): unpacking again for each window would cost more.
+ARCHIVE_STOPS = {
+    "gz": lambda data: stream_stop(data, _gzip),
+    "bz2": lambda data: stream_stop(data, bz2.BZ2Decompressor),
+    "xz": lambda data: stream_stop(data, lzma.LZMADecompressor),
+    "tar": tar_stop,
+    "7z": sevenzip_stop,
+}
+
 
 def piece(data, offset, kind):
     """The piece of `data` from `offset` to where the file of this kind that starts there really
-    ends; to the end of the data when that can't be found, or for a kind not in PIECE_ENDS. The end
-    is looked for in the first megabyte, then in more, so a small picture near the start of a big
-    disk doesn't mean copying the whole rest of the disk."""
+    ends. A PNG, JPEG or zip's end is looked for in the first megabyte, then in more, so a small
+    picture near the start of a big disk doesn't mean copying the whole rest of the disk; the piece
+    runs to the end of the data when no end is found. An archive stops at its end, or where
+    unpacking stopped (Step 37). Any other kind runs to the end of the data."""
     finder = PIECE_ENDS.get(kind)
     if finder:
         for window in WINDOWS + (len(data),):
@@ -126,6 +254,9 @@ def piece(data, offset, kind):
                 return data[offset:offset + end]
             if offset + window >= len(data):
                 break
+    stop = ARCHIVE_STOPS.get(kind)
+    if stop:
+        return data[offset:offset + stop(memoryview(data)[offset:])]
     return data[offset:]
 
 
