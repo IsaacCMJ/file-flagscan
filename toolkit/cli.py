@@ -11,14 +11,17 @@ from .advisor import RULES
 from .checks import load_checks
 from .config import ConfigError, load_config
 from .demo import demo_findings
-from .engine import SequenceError, choose_tools, profiles, scan
+from .engine import SequenceError, choose_tools, profile_limits, profiles, scan
 from .model import Context, Finding, Kind, Target
 from .report import TerminalReporter
 
 USAGE = """\
 usage:   python flagscan.py <flag prefix> <file> [more files]
 example: python flagscan.py hkcert26 chall.png notes.txt
-         python flagscan.py hkcert26 chall.png --profile full
+         python flagscan.py hkcert26 chall.png --brief     a first look in seconds: flagscan's own quick checks,
+                          no outside tool, smaller limits
+         python flagscan.py hkcert26 chall.png --detailed     every check and bigger limits: every file inside
+                          is followed (the same as --profile full); slow
          python flagscan.py hkcert26 --text 'aGtjZXJ0MjZ7...'     scans text you paste, no file needed
          python flagscan.py     with nothing after it, asks for the flag prefix, then for a file (drag it
                           into the window) or text, one after another until an empty line
@@ -129,11 +132,12 @@ def list_checks():
         print(f"  {item.name.ljust(width)}  {item.about}")
 
 
-def tools_line(picked=None):
+def tools_line(picked=None, why="--no-tools"):
     """One line for the top of every scan: which outside tools were found, and where. With tools picked
-    (Step 34b), only theirs, then the others as off for this scan; --no-tools doesn't look for any."""
+    (Step 34b), only theirs, then the others as off for this scan; --no-tools (or --brief, Step 38)
+    doesn't look for any."""
     if picked is not None and not picked:
-        return "tools: off for this scan (--no-tools)"
+        return f"tools: off for this scan ({why})"
     found = tools.locate_all()
     if picked is not None:
         used = {program for choice in picked for program in tools.CHOICES[choice]}
@@ -159,10 +163,29 @@ def tool_options(args):
 
 def picked_tools(args):
     """The outside tools a scan may use (Step 34b): None when no tool option was typed (each tool its profile
-    lists), else the names picked: the tools named, or none for --no-tools alone."""
+    lists), else the names picked: the tools named, or none for --no-tools alone. A brief scan (Step 38,
+    --brief or --profile brief) uses none unless some are named, as with --no-tools."""
     if not tool_options(args):
-        return None
+        return set() if args.profile == "brief" else None
     return {choice for choice in tools.CHOICES if getattr(args, choice)}
+
+
+# What a scan of each kind says at the top, and a brief one at the end too (Step 38). The usual scan says nothing.
+SCAN_LINES = {
+    "brief": "brief scan: flagscan's own quick checks, no outside tool, smaller limits",
+    "full": "detailed scan: every check, bigger limits, every file inside followed: this can take a while",
+}
+BRIEF_END = "that was a brief scan: leave out --brief for the usual one, or use --detailed to look at everything"
+
+
+def chosen_profile(args):
+    """The profile a scan uses (Step 38): brief for --brief, full for --detailed, the one named by
+    --profile, else quick. More than one of them is an error."""
+    typed = [option for option, given in (("--brief", args.brief), ("--detailed", args.detailed),
+                                          ("--profile", args.profile is not None)) if given]
+    if len(typed) > 1:
+        raise InputError(f"use one of --brief, --detailed and --profile, not {' and '.join(typed)}")
+    return "brief" if args.brief else "full" if args.detailed else args.profile or "quick"
 
 
 def list_tools():
@@ -250,6 +273,9 @@ def run_converter(args):
         raise InputError(f"{'--save' if args.save else '--json'} is for scanning: the converters write files of their own")
     if tool_options(args):
         raise InputError(f"{tool_options(args)[0]} is for scanning: the converters use no outside tools")
+    for option in ("--brief", "--detailed", "--profile"):
+        if getattr(args, option[2:]):
+            raise InputError(f"{option} is for scanning: the converters don't scan")
     if args.text is not None:
         raise InputError("--text is for scanning: the converters take files"
                          + (" (--rebuild - reads piped text)" if args.rebuild else ""))
@@ -283,7 +309,9 @@ def main(argv=None):
     parser.add_argument("--demo", action="store_true")  # show one hand-made finding of each kind
     parser.add_argument("--list", action="store_true")
     parser.add_argument("--tools", action="store_true")
-    parser.add_argument("--profile", default="quick")
+    parser.add_argument("--profile")
+    parser.add_argument("--brief", action="store_true")      # Step 38: a first look, in seconds
+    parser.add_argument("--detailed", action="store_true")   # or everything, deeper (the full profile)
     parser.add_argument("--text")
     parser.add_argument("-q", "--quiet", action="store_true")  # no step-by-step progress lines
     parser.add_argument("--passphrase", action="append", default=[])  # may be given again for more
@@ -311,6 +339,7 @@ def main(argv=None):
             return 0
         if args.pdf is not None or args.convert is not None or args.rebuild or args.encode is not None:
             return run_converter(args)
+        args.profile = chosen_profile(args)
         alone = args.prefix is None and args.text is None   # Step 35: no prefix and no files, perhaps options
         if not alone:
             check_input(args.prefix, args.files, args.text)
@@ -331,6 +360,7 @@ def main(argv=None):
         if args.profile not in profiles(context.config):
             known = ", ".join(profiles(context.config)) or "none"
             raise SequenceError(f"the config has no profile called {args.profile} (it has: {known})")
+        context = replace(context, config=profile_limits(context.config, args.profile))   # [limits.brief]...
     except (ConfigError, SequenceError) as problem:
         print(f"error: {problem}", file=sys.stderr)
         return 2
@@ -339,8 +369,8 @@ def main(argv=None):
     if picked is not None:   # --no-tools, or tools named: the profile's lists change for this scan
         context = replace(context, config=choose_tools(context.config, args.profile, checks, picked))
     reporter = TerminalReporter(show_steps=not args.quiet)
-    tools_found = tools_line(picked)
-    reporter.start(args.prefix, tools_found)
+    tools_found = tools_line(picked, "--brief" if args.profile == "brief" and not tool_options(args) else "--no-tools")
+    reporter.start(args.prefix, tools_found, SCAN_LINES.get(args.profile, ""))
     saver = export.Saver(write=args.save)   # without --save it only counts, for the last line
     report = export.JsonReport(args.prefix, args.profile, tools_found) if args.json is not None else None
 
@@ -373,7 +403,7 @@ def main(argv=None):
         scan_and_show(target, os.path.dirname(path), path)
     if args.text is not None:
         scan_and_show(Target(name=TYPED, data=args.text.encode("utf-8")), "", "text")
-    more = saver.lines()
+    more = saver.lines() + ([BRIEF_END] if args.profile == "brief" else [])
     if report is not None:
         try:
             written_to = report.write(args.json, reporter.files, [reporter.summary_line()] + more)

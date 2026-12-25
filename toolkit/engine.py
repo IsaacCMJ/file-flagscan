@@ -50,6 +50,16 @@ def sequence_for(type_key, profile, config):
     return sequences.get(type_key, {}).get(profile, default[profile])
 
 
+def profile_limits(config, profile):
+    """The config for a scan with `profile` (Step 38): the [limits] table with the profile's own one on top
+    ([limits.brief] for --brief, [limits.full] for --detailed), and no profile's table left in it, so a
+    check reads its limits as before. A copy: `config` isn't changed."""
+    limits = config.get("limits", {})
+    own = limits.get(profile)
+    plain = {key: value for key, value in limits.items() if not isinstance(value, dict)}
+    return {**config, "limits": {**plain, **(own if isinstance(own, dict) else {})}}
+
+
 def choose_tools(config, profile, checks, picked):
     """The config for a scan told which outside tools to use (Step 34b). `picked` holds names from
     tools.CHOICES: the tools named (--binwalk --zsteg), or none for --no-tools. Each list of `profile`

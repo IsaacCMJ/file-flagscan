@@ -1,7 +1,8 @@
 # flagscan's settings. Edit the text here to change what the tool does and tells you; no code changes needed.
 
 # The search sequence: which checks run, and in what order. "python flagscan.py --list" shows every check.
-# Each line is a profile. "quick" is used unless you add --profile full to the command.
+# Each line is a profile. "quick" is used unless the command says otherwise: --brief uses "brief", and
+# --detailed uses "full" (so does --profile full); --profile <name> uses any line here (Step 38).
 # A file type can have its own lists, for example:
 #   [sequence.png]
 #   quick = ["file_type", "flag_search"]
@@ -21,6 +22,11 @@
 # only those, zsteg in a quick scan too (Step 34b).
 # dumps rebuilds a file written out as text (xxd, base64...) and scans it (Step 32): about 2 seconds
 # for a 20 MB word list, which holds none.
+# brief is a first look in seconds (Step 38): flagscan's own checks, and no outside program (naming one,
+# as in --brief --steghide, still adds it), with smaller limits under [limits.brief] below. Over the
+# samples it took 4 seconds where quick took 4 minutes, and found 96 of quick's 112 flags: the 16 it
+# missed are found by outside programs (steghide, tshark, exiftool, binwalk, Sleuth Kit).
+brief = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "flag_search", "strings", "decode", "dumps", "xor_file", "hidden_files", "archives"]
 quick = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "bit_planes", "flag_search", "strings", "decode", "dumps", "xor_file", "disk_image", "hidden_files", "archives", "network_capture", "exiftool", "binwalk", "pngcheck", "passphrase_clues", "steghide"]
 full = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "pixel_directions", "bit_planes", "flag_search", "strings", "decode", "dumps", "xor_file", "disk_image", "hidden_files", "archives", "network_capture", "exiftool", "binwalk", "pngcheck", "zsteg", "passphrase_clues", "steghide"]
 
@@ -48,6 +54,31 @@ capture_streams = 50   # the most conversations from one network capture that ar
 capture_files = 50     # the most files sent in one network capture (over HTTP, FTP, TFTP, SMB, email) that are scanned
 strings = 500    # the most strings from one binary file that are run through the decoders (each takes 3 to 15 ms)
 clues = 20       # the most passphrase clues (short texts found in a picture) steghide tries, best-looking first
+
+# A profile can have limits of its own, put on top of the ones above for its scans (Step 38).
+# The brief scan's: fewer files followed, fewer strings and pieces of text decoded.
+[limits.brief]
+targets = 50
+hidden = 5
+strings = 100
+pieces = 100
+disk_files = 20
+capture_streams = 10
+capture_files = 10
+
+# The detailed scan's (--detailed, the full profile): every file inside followed, more of everything,
+# and more time for each outside program.
+[limits.full]
+targets = 1000
+hidden = 1000
+strings = 2000
+pieces = 2000
+readable = 10
+disk_files = 1000
+capture_streams = 200
+capture_files = 200
+clues = 50
+tool_seconds = 600
 
 # What you could do next, for each file type the tool recognises.
 # {file} is replaced by the name of the file being scanned.
