@@ -1,0 +1,155 @@
+# Updates after v1.0
+
+flagscan v1.0 was finished on 2026-12-18. This file logs every change made since then, and lists everything
+waiting to be built: the ideas and rough edges collected while v1.0 was being made. Each change is a step of
+its own, with its own branch and pull request; when one is built, its lines move from "Waiting" to "Done".
+
+## Done
+
+| Step | What changed |
+|---|---|
+| 36. Faster disk images | A disk's files are copied out once, by one `icat` run per partition, from one copy of the image, and each byte of the disk is scanned once |
+| 37. Archive pieces stop at their end | A gzip, bzip2, xz, tar or 7-Zip found inside another file is cut out where it ends, not at the end of the file it's in |
+
+### Step 36: faster disk images
+
+- One copy of the image for every Sleuth Kit run, inside WSL's own `/tmp` when Sleuth Kit is there; it is
+  removed when the scan ends. Before, each program got its own copy, read from a Windows folder through WSL.
+- Only the files that are needed are copied out (`icat`, one run per partition): the files that get scanned,
+  every deleted file, and shell histories and logs. Before, `tsk_recover` copied every file on the disk.
+- Hidden files and binwalk don't cut out the files the disk check scans itself; one note names them.
+- A PNG, JPEG or zip cut out of another file stops where it really ends, in every kind of file.
+- On a 210 MB Linux disk of 8,098 files, the disk check takes 4.2 s and scans 100 files. Before, it ran out
+  of time and scanned none.
+
+### Step 37: archive pieces stop at their end
+
+- A gzip has no end marker, so a gzip found inside another file ran on to the end of that file: on a disk,
+  every gzip piece was nearly the whole disk. Now it is unpacked, up to 1 GB, to find where it ends, and the
+  output is thrown away. bzip2 and xz work the same way; a tar stops after its last member, a 7-Zip where
+  its own header says.
+- A piece whose end isn't found stops where unpacking stopped: where the damage showed, where 1 GB had
+  come out, or the end of the data for one cut short. A chance gzip signature in random data now gives a
+  piece of a few bytes.
+- Measured on the same 210 MB disk: its 35 gzip pieces were 5,877 MB, and are now 0.15 MB. The whole scan
+  took 8.3 minutes in WSL (12.6 before) and examined 677 MB (6.55 GB before).
+
+## Next
+
+Built, each in a pull request of its own, to be merged in this order:
+
+- **38. A brief and a detailed scan:** `--brief`, a first look in seconds, and `--detailed`, everything as deep
+  as it goes.
+- **39. One long line:** a 1.6 MB text written on one line took 5.7 hours, in decode's line splitter.
+- **40. Faster signature search:** hidden files' search for files inside read about 7 MB a second.
+- **41. GIF pieces stop at their end:** a GIF found inside another file ran to the end of that file.
+
+## Waiting
+
+### Speed
+
+- **Big disks:** carve only the parts of a disk no file in its listing holds (Sleuth Kit's `blkls`), and cap
+  the size of a piece of a kind with no end marker (a PDF, ELF, RAR or SQLite piece still runs to the end of
+  the file it's in).
+- **binwalk on big files:** about 0.3 s per MB, so a file of about 400 MB or more reaches the 120-second limit.
+- **Strings:** a faster decoder search for programs with thousands of strings.
+- **Search big texts for the encoded flag prefix:** encode the prefix in every encoding flagscan knows and
+  look for those forms directly, instead of decoding everything (base64 gives three forms, by position).
+- **Very large files:** a file is held whole in memory, which won't suit a disk image of many gigabytes.
+- **Archives have no cap on the total unpacked:** each member under 50 MB is unpacked, so a zip of many 40 MB
+  members can use gigabytes of memory.
+- **The test suite is slow:** each of the roughly 250 files it scans meets binwalk and exiftool. Their
+  answers could be remembered between runs.
+- **Outside tools make some scans slower** (a disk image, a network capture); `--no-tools` leaves them out.
+
+### Fixes and rough edges
+
+- **The bit-planes check crashed** on two PNGs cut out of a disk image.
+- **Chance signatures:** a gzip or zip signature turns up by luck about once per 130 MB of random or
+  compressed data, and is reported as a file inside.
+- **Data after a gzip, bzip2 or xz stream** is ignored by the archives check (binwalk names a file stuck on
+  there, but other bytes go unmentioned).
+- **Network captures:** their raw packets are carved too, which gives a noisy extra block (the gzip a capture
+  downloaded, broken up by packet headers).
+- **One "not followed" warning per item** over the limit of 200: a zip of 300 files printed 101 lines.
+- **Limits read as problems:** the 500-strings limit and the 50 MB unpack cap show as "something looks wrong".
+- **`--text "-QUJD"`** (text starting with `-`) is taken for an option; `--text=-QUJD` works.
+- **Long text is cut at 100 characters** wherever it is shown: comments, metadata, strings, decoded results.
+- **XMP written in UTF-16** shows its field names as full addresses.
+- **Advice order when a tool is missing:** the "run it by hand" line ranks above advice a check gave.
+- **Readable junk in hex dumps:** ROT47 of `0x00,` reads as a message.
+- **Progress report:** a slow step shows nothing while it runs; zsteg's line is lowercase; `.img` isn't known
+  as a disk image's extension.
+- **Tests:** one uses Pillow's `getdata()`, which Pillow 14 removes (2027-10-15); two timing tests can fail on
+  a busy machine.
+- **binwalk 3** (Kali's) is untried; only binwalk 2.4.3 was.
+
+### Finding more
+
+**Text and decoding**
+- Compressed data inside a chain of decodings (base64 of gzip or zlib).
+- An encoded word inside a decoded sentence ("the key is aGVsbG8...") is only caught at the first level.
+- Vigenère, when the flag's start is known.
+- Text that looks like the inside of a flag (`r0t_th1rteen`) when the prefix is missing (not wanted for now).
+- A file with its bytes reversed in groups of 2, 4 or 8 (a JPEG with every 4 bytes reversed), or end to end.
+- Dumps: swapped-pair listings (`hexdump`, `od -x`, `xxd -e`), dumps inside code or JSON, dumps in other
+  kinds of file, and uuencode, base85, base58, Intel HEX, S-records and `od -c`. PowerShell 7's Format-Hex is
+  untried.
+
+**Files inside files**
+- PDF: compressed streams, and page text split into pieces.
+- SQLite: list the tables and search the rows.
+- What binwalk finds and flagscan can't open (SquashFS, LZMA, firmware), with `binwalk -e`.
+- bzip2 and xz inside other files are found only by binwalk, so a scan without outside programs misses them;
+  hidden files could look for their signatures too.
+- AU sound files (`.snd`), which steghide reads but flagscan doesn't recognise.
+- CyberChef's own operations (Magic, From Binary) through its Node.js package.
+
+**Pictures**
+- Data hidden in a PNG's compressed pixel stream (rows past the height, bytes after the stream, a second
+  stream): only zsteg finds two of them, with `--profile full`.
+- A PNG mangled by text conversion (`\r\n` turned into `\n`): recognise it and put it back.
+- pngcheck stops at its first problem: run it again on a repaired copy.
+- zsteg reads only the first 256 bytes of each reading, and its texts don't go through the decoders.
+- OpenStego's signature in the pixel bits; passphrase-based PNG tools (OpenStego, Stegosuite).
+- A JPEG whose height was lowered in its frame header: save a taller copy to look at.
+- Metadata flagscan's own reader skips: IPTC, extended XMP, EXIF in TIFF, WebP and HEIC (exiftool reads them).
+- aCropalypse: rebuild the cut-off part of a cropped screenshot.
+- Audio: save a spectrogram picture.
+
+**Disk images**
+- NTFS, exFAT, HFS+ and ISO 9660 have no sample; APFS isn't recognised. NTFS alternate data streams are untried.
+- Logs and login records flagscan doesn't read: Windows `.evtx`, Linux `wtmp`, `btmp`, `lastlog`, the systemd journal.
+- Other programs' histories: `.python_history`, `.mysql_history`, `.viminfo`, browser histories.
+- A log's times beside the timeline (the time zone and the year), a folder changed apart from the rest, and
+  logs on a partition of their own.
+
+**Network captures**
+- DNS names carrying data, a piece per lookup; ping data; USB keyboard and mouse captures; Wi-Fi with its password.
+- TLS with a key log file (`SSLKEYLOGFILE`); logins sent in the open (FTP, telnet, HTTP basic auth).
+
+**Passwords and passphrases**
+- Passphrase clues: try a picture's clues again at the end of the scan, try clues from the other files of
+  the same run, and leave out a clue that is really a flag.
+- Try the clues as zip passwords, once flagscan can test one.
+- An opt-in word list (`--wordlist`, rockyou) for locked zips and steghide.
+
+**Linking files together (the long-term goal):** what one file reveals (a password, a key, a hint) is tried
+on the others. A first piece: when a decoded message mentions a password, suggest trying it on the other files.
+
+### Output and comfort
+
+- Remember the last flag prefix; more than one prefix in one run.
+- Wildcards (`*.png`) when scanning: PowerShell passes them on as typed.
+- `--no-binwalk` and the like, to leave out one tool.
+- An HTML report; the JSON on the screen (`--json -`).
+- A confidence mark (sure or maybe) on flags reached by guessing, and placeholder flags (`academy{...}`) marked as doubtful.
+- Pasting several lines into the questions scans each line on its own; dropping a file onto flagscan in
+  Explorer is refused for want of a prefix.
+- Long paths on Windows: a file found deep inside nested archives can't be saved with `--save`.
+- A second program, `decoder.py`, that only decodes what is typed and shows each result.
+
+### Converters
+
+- `--pdf`: keep a picture's colour profile, put in a cut-short picture as far as it reads, read HEIC
+  pictures (with `pillow-heif`), and fit pictures on A4 or Letter pages.

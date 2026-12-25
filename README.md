@@ -170,7 +170,7 @@ It doesn't:
 - draw a sound's spectrogram;
 - take programs apart.
 
-Ideas waiting to be built are in the Backlog in `PLAN.md`.
+What changed since v1.0, and the ideas waiting to be built, are in [UPDATE.md](UPDATE.md).
 
 ## Commands
 
@@ -379,4 +379,4 @@ their own fresh copy of the samples and check what flagscan says about each one.
 The whole suite has 941 tests. It takes about 15 minutes on Windows and 8 in WSL, most of it spent in the
 outside tools. Without Pillow, the 60 tests that need it are skipped.
 
-`PLAN.md` holds the plan: every step, every decision and why, and the Backlog of ideas.
+[UPDATE.md](UPDATE.md) logs every change since v1.0 and lists the ideas waiting to be built.
