@@ -20,6 +20,10 @@ unpacking stopped (Isaac's choice). On a 210 MB disk, 35 gzip pieces had taken 5
 On a disk image, the disk image check (which runs first) scans each file on the disk itself. A
 signature inside one of those files isn't cut out again: one note names them (Step 36). See
 DiskFiles below for how a file is found in the image.
+
+Signatures are looked for one at a time, by their first bytes, which never change (Step 40): one
+pattern for them all read about 7 MB a second, and a 210 MB disk took 32 seconds; bytes.find takes
+1.2 seconds, and finds the same ones.
 """
 import bisect
 import bz2
@@ -30,6 +34,7 @@ import re
 import struct
 import tarfile
 import zlib
+from dataclasses import dataclass
 
 from ..filetype import identify
 from ..jpeg import EOI, SOS, walk
@@ -52,7 +57,43 @@ INSIDE_SIGNATURES = [
     (rb"\x7fELF", "elf", "Linux program (ELF)"),
     (rb"SQLite format 3\x00", "sqlite", "SQLite database"),
 ]
-_INSIDE = re.compile(b"|".join(b"(" + pattern + b")" for pattern, _, _ in INSIDE_SIGNATURES), re.DOTALL)
+# The bytes each signature above always starts with, looked for with bytes.find (Step 40); the rest of
+# its pattern is checked where they are found.
+SIGNATURE_STARTS = {"png": b"\x89PNG\r\n\x1a\n", "jpg": b"\xff\xd8\xff", "gif": b"GIF8", "pdf": b"%PDF-",
+                    "zip": b"PK\x03\x04", "gz": b"\x1f\x8b\x08", "7z": b"7z\xbc\xaf\x27\x1c",
+                    "rar": b"Rar!\x1a\x07", "elf": b"\x7fELF", "sqlite": b"SQLite format 3\x00"}
+_EACH = [(SIGNATURE_STARTS[extension], re.compile(pattern, re.DOTALL), number)
+         for number, (pattern, extension, _) in enumerate(INSIDE_SIGNATURES, 1)]
+
+
+@dataclass(frozen=True)
+class Hit:
+    """A signature found in the data (Step 40), read as a match of the one pattern for every signature
+    was read before: start() is where it starts, and lastindex its number in INSIDE_SIGNATURES, from 1."""
+    at: int
+    lastindex: int
+
+    def start(self):
+        return self.at
+
+
+def signature_hits(data):
+    """Every signature in `data`, in order, as Hits. Where one signature's bytes hold another's start,
+    only the first counts, as when one pattern looked for them all."""
+    found = []
+    for start, whole, number in _EACH:
+        at = data.find(start)
+        while at != -1:
+            match = whole.match(data, at)
+            if match:
+                found.append((at, match.end(), number))
+            at = data.find(start, at + 1)
+    hits, free_from = [], 0
+    for at, end, number in sorted(found):
+        if at >= free_from:
+            hits.append(Hit(at, number))
+            free_from = end
+    return hits
 
 # Inside these, signatures are either compressed away or belong to the archive's own members
 # (every file in a zip starts with PK), so the archives check is the one to open them.
@@ -441,7 +482,7 @@ def hidden_files(target, context):
 
     if type_key not in ARCHIVES:
         app_segments = _app_segments(target.data) if type_key == "jpg" else []
-        all_hits = [match for match in _INSIDE.finditer(target.data)
+        all_hits = [match for match in signature_hits(target.data)
                     if match.start() > 0 and match.start() != after_end_at
                     and not any(low <= match.start() < high for low, high in mpf)]   # MPF pictures scan themselves
         hits = []

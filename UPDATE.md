@@ -12,6 +12,7 @@ its own, with its own branch and pull request; when one is built, its lines move
 | 37. Archive pieces stop at their end | A gzip, bzip2, xz, tar or 7-Zip found inside another file is cut out where it ends, not at the end of the file it's in |
 | 38. A brief and a detailed scan | `--brief` takes a first look in seconds with flagscan's own checks; `--detailed` runs every check with bigger limits and follows every file inside |
 | 39. One long line | A text written on one long line is split into lines at once: a 1.6 MB one took 5.7 hours |
+| 40. Faster signature search | Hidden files finds files inside about 25 times faster |
 
 ### Step 36: faster disk images
 
@@ -56,11 +57,17 @@ its own, with its own branch and pull request; when one is built, its lines move
   on a line with no break read the rest of the text again from every place in it: a 40 KB line took 12 s, a
   1.6 MB log written on one line 5.7 hours. It now looks for each line break: the same log takes 5.4 s.
 
+### Step 40: faster signature search
+
+- Hidden files looked for every signature at once with one pattern, about 7 MB a second. Each signature's first
+  bytes never change, so they are now found with a plain byte search, one signature at a time, and the rest of
+  the signature is checked where they are: the 210 MB test disk takes 1.2 s, not 32, and the same 1,204
+  signatures are found.
+
 ## Next
 
 Built, each in a pull request of its own, to be merged in this order:
 
-- **40. Faster signature search:** hidden files' search for files inside read about 7 MB a second.
 - **41. GIF pieces stop at their end:** a GIF found inside another file ran to the end of that file.
 
 ## Waiting
