@@ -110,10 +110,10 @@ installs it. A check that crashes shows `crashed (see below)` with the error, an
 - **Wrong extension**: a name that says one type while the content is another.
 - **Broken header**: a PNG or JPEG whose first bytes were overwritten is repaired, saved and scanned.
 - **Hidden files**: files inside other files, and data added after a file's official end, carved out and
-  scanned. A carved PNG, JPEG, GIF, zip, gzip, bzip2, xz, tar or 7-Zip stops where it really ends (a gzip
-  has no end marker, so it is unpacked to find it; a damaged one stops where unpacking stopped, and a GIF
-  where its blocks stop adding up). A photo's own thumbnail is saved apart, because an edited photo can keep
-  its old thumbnail.
+  scanned. A carved PNG, JPEG, GIF, zip, gzip, bzip2, xz, tar, 7-Zip, Linux program (ELF) or SQLite database
+  stops where it really ends (a gzip has no end marker, so it is unpacked to find it; a damaged one stops
+  where unpacking stopped, and a GIF, program or database where its own lengths stop adding up). A photo's
+  own thumbnail is saved apart, because an edited photo can keep its old thumbnail.
 - **Archives**: zip, gzip, bzip2, xz and tar, opened in memory, archives inside archives too. A
   password-protected zip is reported, never guessed at.
 - **binwalk**, for the kinds of hidden file flagscan doesn't know itself (file systems and more).

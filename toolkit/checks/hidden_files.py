@@ -17,7 +17,8 @@ to 1 GB, with the output thrown away; one that is damaged, cut short or bigger s
 unpacking stopped (Isaac's choice). On a 210 MB disk, 35 gzip pieces had taken 5.9 GB, for
 0.15 MB of gzips. A GIF piece stops after its trailer, found by walking its blocks, or where its
 blocks stop adding up (Step 41): on the same disk, three pieces cut at "GIF89a" in documentation
-had taken 155 MB each. Other pieces (PDF, ELF, RAR, SQLite) still run to the end.
+had taken 155 MB each. An ELF program and an SQLite database stop where their own header says, or
+where it stops adding up (Step 42). PDF and RAR pieces still run to the end.
 
 On a disk image, the disk image check (which runs first) scans each file on the disk itself. A
 signature inside one of those files isn't cut out again: one note names them (Step 36). See
@@ -210,9 +211,75 @@ def stops_where_it_breaks(walk):
     return finder
 
 
-# How a piece cut out at a signature finds its end (Step 36; a GIF since Step 41). Not PDFs: an edited
-# PDF has an %%EOF per save, and a piece cut at the first one would lose the later saves.
-PIECE_ENDS = {"png": png_end, "jpg": jpeg_end, "zip": zip_piece_end, "gif": stops_where_it_breaks(gif_walk)}
+def elf_walk(data):
+    """Read the header and tables of an ELF program that starts the data (Step 42): (where it ends, how).
+    Its end is the furthest of its header, its two tables (program headers and section headers), and the
+    bytes its segments and sections take, all of which its header and tables give. "end": that end;
+    "broken": just after the header, when the header can't be a program's (a chance signature); "short":
+    a table or the end lies past the data."""
+    if len(data) < 64:
+        return len(data), "short"
+    if data[:4] != b"\x7fELF" or data[4] not in (1, 2) or data[5] not in (1, 2):
+        return 6, "broken"
+    order, wide = ("<" if data[5] == 1 else ">"), data[4] == 2
+    phoff, shoff = struct.unpack_from(order + ("QQ" if wide else "II"), data, 32 if wide else 28)
+    ehsize, phentsize, phnum, shentsize, shnum = struct.unpack_from(order + "HHHHH", data, 52 if wide else 40)
+    if (ehsize != (64 if wide else 52) or (phnum and phentsize != (56 if wide else 32))
+            or (shnum and shentsize != (64 if wide else 40))):
+        return (64 if wide else 52), "broken"
+    if phoff + phnum * phentsize > len(data) or shoff + shnum * shentsize > len(data):
+        return len(data), "short"
+    end = max(ehsize, phoff + phnum * phentsize, shoff + shnum * shentsize)
+    for number in range(phnum):   # a segment: where its bytes start in the file, and how many there are
+        fields = struct.unpack_from(order + ("QQQQ" if wide else "IIII"), data, phoff + number * phentsize + (8 if wide else 4))
+        end = max(end, fields[0] + fields[3])   # p_offset + p_filesz
+    for number in range(shnum):   # a section, but not one that takes no room in the file (SHT_NOBITS, 8)
+        at = shoff + number * shentsize
+        if struct.unpack_from(order + "I", data, at + 4)[0] != 8:
+            offset, size = struct.unpack_from(order + ("QQ" if wide else "II"), data, at + (24 if wide else 16))
+            end = max(end, offset + size)
+    return (end, "end") if end <= len(data) else (len(data), "short")
+
+
+def elf_end(data):
+    """Where an ELF program that starts the data ends; None when its header doesn't add up or the data
+    is cut short (Step 42)."""
+    at, how = elf_walk(data)
+    return at if how == "end" else None
+
+
+def sqlite_walk(data):
+    """Read the 100-byte header of an SQLite database that starts the data (Step 42): (where it ends,
+    how). Its end is its page size times its number of pages. "broken": just after a page size that
+    can't be (a chance signature, as in a program that holds SQLite's own text); "short": the end lies
+    past the data, or the number of pages isn't kept (SQLite keeps it right only while two other numbers
+    in the header agree), so the end can't be told."""
+    if len(data) < 100:
+        return len(data), "short"
+    if data[:16] != b"SQLite format 3\x00":
+        return 16, "broken"
+    size = struct.unpack_from(">H", data, 16)[0]
+    size = 65536 if size == 1 else size
+    if size < 512 or size & (size - 1):
+        return 18, "broken"
+    change, pages = struct.unpack_from(">II", data, 24)
+    valid = struct.unpack_from(">I", data, 92)[0]
+    if not pages or change != valid or size * pages > len(data):
+        return len(data), "short"
+    return size * pages, "end"
+
+
+def sqlite_end(data):
+    """Where an SQLite database that starts the data ends; None when that can't be told (Step 42)."""
+    at, how = sqlite_walk(data)
+    return at if how == "end" else None
+
+
+# How a piece cut out at a signature finds its end (Step 36; a GIF since Step 41, an ELF program and an
+# SQLite database since Step 42). Not PDFs: an edited PDF has an %%EOF per save, and a piece cut at the
+# first one would lose the later saves.
+PIECE_ENDS = {"png": png_end, "jpg": jpeg_end, "zip": zip_piece_end, "gif": stops_where_it_breaks(gif_walk),
+              "elf": stops_where_it_breaks(elf_walk), "sqlite": stops_where_it_breaks(sqlite_walk)}
 WINDOWS = (1 << 20, 1 << 24, 1 << 28)   # how much is looked through for an end, a step at a time
 
 # Where an archive ends. A compressed stream (gzip, bzip2, xz) has no end marker: only unpacking it
@@ -334,7 +401,7 @@ ARCHIVE_STOPS = {
 
 def piece(data, offset, kind):
     """The piece of `data` from `offset` to where the file of this kind that starts there really
-    ends. A PNG, JPEG, zip or GIF's end is looked for in the first megabyte, then in more, so a small
+    ends. A PNG, JPEG, zip, GIF, ELF or SQLite end is looked for in the first megabyte, then in more, so a small
     picture near the start of a big disk doesn't mean copying the whole rest of the disk; the piece
     runs to the end of the data when no end is found. An archive stops at its end, or where
     unpacking stopped (Step 37). Any other kind runs to the end of the data."""

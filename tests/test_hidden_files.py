@@ -6,6 +6,7 @@ import bz2
 import gzip
 import io
 import lzma
+import sqlite3
 import struct
 import tempfile
 import unittest
@@ -160,7 +161,7 @@ class PieceEnds(unittest.TestCase):
         big = make_samples.png_bytes(extra=make_samples.text_chunk(b"Comment", b"x" * 1_500_000))   # past the first megabyte
         data = make_samples.unreadable(10) + big + make_samples.unreadable(100)
         self.assertEqual(hidden.piece(data, 10, "png"), big)
-        self.assertEqual(hidden.piece(data, 10, "elf"), data[10:], "a kind without an end of its own")
+        self.assertEqual(hidden.piece(data, 10, "rar"), data[10:], "a kind without an end of its own")
 
     def test_a_zip_cut_from_a_big_file_can_be_opened(self):
         # Python can't open a zip followed by more than 64 KB: cut to the end of the file, this one
@@ -259,8 +260,8 @@ class ArchivePieceEnds(unittest.TestCase):
                          "a first header that can't be read: its block")
 
     def test_other_kinds_still_run_to_the_end(self):
-        data = b"x" * 7 + b"\x7fELF" + make_samples.unreadable(300)   # a GIF stopped running to the end in Step 41
-        self.assertEqual(hidden.piece(data, 7, "elf"), data[7:])
+        data = b"x" * 7 + b"Rar!\x1a\x07\x00" + make_samples.unreadable(300)   # a GIF stopped in Step 41, an ELF in 42
+        self.assertEqual(hidden.piece(data, 7, "rar"), data[7:])
 
 
 def gif_bytes(pictures=1, comment=b"", local=False):
@@ -343,6 +344,96 @@ class GifPieceEnds(unittest.TestCase):
             path.write_bytes(make_samples.unreadable(300) + gif + make_samples.unreadable(5000))
             _, out, _ = run("sample", path, "--no-tools")
         self.assertTrue(blocks(out)["holds_a_gif_0x12c.gif"].startswith(f"[holds_a_gif_0x12c.gif] {len(gif)} bytes"))
+
+
+def elf_bytes(wide=True, little=True):
+    """A small ELF built by hand (Step 42): its header, one segment, and four sections (the empty one,
+    code, one that takes no room in the file, and the section names), the table of sections last."""
+    order = "<" if little else ">"
+    code, names = b"\x90" * 40, b"\x00.text\x00.bss\x00.shstrtab\x00"
+    header_size, segment_size, section_size = (64, 56, 64) if wide else (52, 32, 40)
+    code_at = header_size + segment_size
+    names_at = code_at + len(code)
+    table_at = names_at + len(names)
+    ident = b"\x7fELF" + bytes([2 if wide else 1, 1 if little else 2, 1]) + bytes(9)
+    if wide:
+        header = ident + struct.pack(order + "HHIQQQIHHHHHH", 2, 62, 1, 0x401000, header_size, table_at, 0,
+                                     header_size, segment_size, 1, section_size, 4, 3)
+        segment = struct.pack(order + "IIQQQQQQ", 1, 5, code_at, 0x401000, 0x401000, len(code), len(code), 0x1000)
+        def section(name, kind, offset, size):
+            return struct.pack(order + "IIQQQQIIQQ", name, kind, 0, 0, offset, size, 0, 0, 1, 0)
+    else:
+        header = ident + struct.pack(order + "HHIIIIIHHHHHH", 2, 3, 1, 0x8049000, header_size, table_at, 0,
+                                     header_size, segment_size, 1, section_size, 4, 3)
+        segment = struct.pack(order + "IIIIIIII", 1, code_at, 0x8049000, 0x8049000, len(code), len(code), 5, 0x1000)
+        def section(name, kind, offset, size):
+            return struct.pack(order + "IIIIIIIIII", name, kind, 0, 0, offset, size, 0, 0, 1, 0)
+    sections = (section(0, 0, 0, 0) + section(1, 1, code_at, len(code))
+                + section(7, 8, names_at, 1 << 20)   # .bss: a megabyte in memory, nothing in the file
+                + section(12, 3, names_at, len(names)))
+    return header + segment + code + names + sections
+
+
+class ElfAndSqlitePieceEnds(unittest.TestCase):
+    """An ELF program and an SQLite database stop where their own header says (Step 42). Before, they ran
+    to the end of the file they were cut from: on a Linux disk image, every program in a file the disk
+    check didn't scan."""
+
+    def test_an_elf_stops_at_its_end(self):
+        for wide in (True, False):
+            for little in (True, False):
+                with self.subTest(wide=wide, little=little):
+                    program = elf_bytes(wide, little)
+                    self.assertEqual(hidden.elf_end(program + make_samples.unreadable(300)), len(program))
+                    self.assertEqual(pieces(make_samples.unreadable(100) + program + make_samples.unreadable(300)),
+                                     [program])
+
+    def test_a_real_program(self):
+        path = Path("/bin/true")   # in WSL or Linux
+        if not path.exists():
+            self.skipTest("no /bin/true here")
+        program = path.read_bytes()
+        self.assertEqual(hidden.elf_end(program + b"\x00" * 4096), len(program))
+
+    def test_a_cut_short_elf_runs_to_the_end(self):
+        program = elf_bytes()
+        for short in (program[:-1], program[:70], program[:40]):   # its last byte gone; the tables gone; the header cut
+            with self.subTest(size=len(short)):
+                self.assertIsNone(hidden.elf_end(short))
+                self.assertEqual(hidden.piece(b"x" * 5 + short, 5, "elf"), short)
+
+    def test_an_elf_header_that_cant_be_gives_a_small_piece(self):
+        program = elf_bytes()
+        wrong = program[:52] + b"\x00\x01" + program[54:]   # a header size of 256
+        self.assertEqual(hidden.elf_walk(wrong), (64, "broken"))
+        self.assertEqual(hidden.piece(b"x" * 5 + wrong + make_samples.unreadable(300), 5, "elf"), wrong[:64])
+        chance = b"\x7fELF" + make_samples.unreadable(300)   # four bytes met by chance
+        self.assertLessEqual(len(hidden.piece(b"x" * 5 + chance, 5, "elf")), 64)
+
+    def test_an_sqlite_database_stops_at_its_end(self):
+        with tempfile.TemporaryDirectory() as folder:
+            name = Path(folder) / "notes.db"
+            database = sqlite3.connect(name)
+            with database:
+                database.execute("create table notes (body text)")
+                database.executemany("insert into notes values (?)", [(f"note {number} " * 20,) for number in range(500)])
+            database.close()
+            stored = name.read_bytes()
+        self.assertGreater(len(stored), 4096)
+        self.assertEqual(hidden.sqlite_end(stored + make_samples.unreadable(300)), len(stored))
+        self.assertEqual(pieces(make_samples.unreadable(100) + stored + make_samples.unreadable(300)), [stored])
+        self.assertIsNone(hidden.sqlite_end(stored[:-1]), "cut short")
+        disagree = stored[:92] + bytes([stored[92] ^ 1]) + stored[93:]
+        self.assertIsNone(hidden.sqlite_end(disagree), "the page count isn't kept right: no end")
+        self.assertEqual(hidden.piece(b"x" * 5 + disagree + b"y" * 300, 5, "sqlite"), disagree + b"y" * 300,
+                         "so it runs to the end, as before")
+
+    def test_sqlites_own_text_in_a_program_gives_a_small_piece(self):
+        # libsqlite3 holds the text "SQLite format 3" and its zero byte; what follows isn't a page size
+        held = b"\x7fELF..." + b"SQLite format 3\x00" + b"\x03\x07%s: not a database" + make_samples.unreadable(300)
+        at = held.index(b"SQLite")
+        self.assertEqual(hidden.sqlite_walk(held[at:]), (18, "broken"))
+        self.assertEqual(hidden.piece(held, at, "sqlite"), held[at:at + 18])
 
 
 def on_disk(image, files):

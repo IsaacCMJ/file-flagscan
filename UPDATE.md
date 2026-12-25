@@ -14,6 +14,7 @@ its own, with its own branch and pull request; when one is built, its lines move
 | 39. One long line | A text written on one long line is split into lines at once: a 1.6 MB one took 5.7 hours |
 | 40. Faster signature search | Hidden files finds files inside about 25 times faster |
 | 41. GIF pieces stop at their end | A GIF found inside another file is cut out where it ends: a disk scan examines 212 MB, not 677 |
+| 42. ELF and SQLite pieces stop at their end | A program or a database found inside another file is cut out where its own header says it ends |
 
 ### Step 36: faster disk images
 
@@ -76,6 +77,14 @@ its own, with its own branch and pull request; when one is built, its lines move
 - The scan of that disk now examines 212 MB, not 677, and takes 6.9 minutes in WSL, not 8.3. The three pieces
   are 14 bytes each.
 
+### Step 42: ELF and SQLite pieces stop at their end
+
+- A Linux program (ELF) says in its header where its tables are, and they say where each part of it is, so
+  its end is the furthest of them. An SQLite database's header gives its page size and how many pages it
+  has. Both are now cut out there, by hidden files and by binwalk; before, each ran to the end of the file it
+  was found in, which on a Linux disk image is most of the disk, for every program in a file the disk check
+  didn't scan.
+
 ## Next
 
 The next step is picked from Waiting.
@@ -85,8 +94,8 @@ The next step is picked from Waiting.
 ### Speed
 
 - **Big disks:** carve only the parts of a disk no file in its listing holds (Sleuth Kit's `blkls`), and cap
-  the size of a piece of a kind with no end marker (a PDF, ELF, RAR or SQLite piece still runs to the end of
-  the file it's in).
+  the size of a piece of a kind with no end marker (a PDF or RAR piece still runs to the end of the file
+  it's in).
 - **binwalk on big files:** about 0.3 s per MB, so a file of about 400 MB or more reaches the 120-second limit.
 - **Strings:** a faster decoder search for programs with thousands of strings.
 - **Search big texts for the encoded flag prefix:** encode the prefix in every encoding flagscan knows and
