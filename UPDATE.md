@@ -15,6 +15,7 @@ its own, with its own branch and pull request; when one is built, its lines move
 | 40. Faster signature search | Hidden files finds files inside about 25 times faster |
 | 41. GIF pieces stop at their end | A GIF found inside another file is cut out where it ends: a disk scan examines 212 MB, not 677 |
 | 42. ELF and SQLite pieces stop at their end | A program or a database found inside another file is cut out where its own header says it ends |
+| 43. Faster decoding | Decode takes about a third less time on ordinary text, and finds the same |
 
 ### Step 36: faster disk images
 
@@ -85,6 +86,13 @@ its own, with its own branch and pull request; when one is built, its lines move
   was found in, which on a Linux disk image is most of the disk, for every program in a file the disk check
   didn't scan.
 
+### Step 43: faster decoding
+
+- Decode reads look-alike digits and symbols as letters (`f1@g` as `flag`) only in the words that change, and
+  no longer hands every word to a Python function. It also works out which one-byte XOR keys could make a flag
+  from the bytes a result holds, once, instead of searching the result twice for each of the 255 keys.
+- Over 60 documentation texts in WSL (701 KB), decode took 29.3 s, not 45.2, and found the same in every one.
+
 ## Next
 
 The next step is picked from Waiting.
@@ -97,6 +105,11 @@ The next step is picked from Waiting.
   the size of a piece of a kind with no end marker (a PDF or RAR piece still runs to the end of the file
   it's in).
 - **binwalk on big files:** about 0.3 s per MB, so a file of about 400 MB or more reaches the 120-second limit.
+- **binwalk on text:** about a second for each file, mostly binwalk starting. On the 210 MB test disk it ran on
+  118 text files and found nothing new; what it noted there was "eCos RTOS string reference" for every
+  "ecos" in a changelog. In text its useful finds are keys and certificates, uuencoded data and encoded
+  Windows scripts, so flagscan could look for those itself and skip binwalk on a file that is text all the way
+  through. (Tried on 2026-12-25 and set aside: skipping binwalk alone would lose those notes.)
 - **Strings:** a faster decoder search for programs with thousands of strings.
 - **Search big texts for the encoded flag prefix:** encode the prefix in every encoding flagscan knows and
   look for those forms directly, instead of decoding everything (base64 gives three forms, by position).

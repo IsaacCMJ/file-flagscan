@@ -231,15 +231,24 @@ def _show_key(key):
     return "xor key 0x" + key.hex()
 
 
+_ALL_BYTES = bytes(range(256))
+
+
+def single_byte_keys(data):
+    """The one-byte XOR keys worth trying on the data, smallest first. A flag needs a "{" and a "}", so
+    only a key that turns bytes the data holds into both. The keys come from the byte values the data
+    holds, found once (Step 43): before, the data was searched twice for each of the 255 keys."""
+    present = _ALL_BYTES.translate(None, _ALL_BYTES.translate(None, data))   # each value the data holds, once
+    return sorted({byte ^ 0x7B for byte in present} & {byte ^ 0x7D for byte in present} - {0})
+
+
 def xor_attacks(data, pattern, starts):
     """Yield (label, flag) for every XOR key that turns the data into something holding a flag."""
     if not data or len(data) > XOR_MAX_LENGTH:
         return
     found = set()
-    # 1) single-byte key: only 255 possibilities, so try them all.
-    for key in range(1, 256):
-        if bytes([0x7B ^ key]) not in data or bytes([0x7D ^ key]) not in data:
-            continue   # a flag needs a "{" and a "}"; if this key can't produce both, skip the work
+    # 1) single-byte key: only 255 possibilities, so try them all (those that can make a flag).
+    for key in single_byte_keys(data):
         for match in pattern.finditer(data.translate(_XOR_TABLES[key])):
             flag = match.group().decode("ascii")
             if flag not in found:
@@ -302,17 +311,23 @@ LEET_READINGS = [bytes.maketrans(_LOOK_ALIKES + b"1", _AS_LETTERS + b"i"),
                  bytes.maketrans(_LOOK_ALIKES + b"1", _AS_LETTERS + b"l")]
 
 
-_MIXED_WORD = re.compile(rb"[A-Za-z0-9@$!]+")
 _HAS_LOOK_ALIKES = re.compile(rb"[0134578@$!]")
+# A word that a reading changes (Step 43): 3 or more letters, digits and @$! in a row, at least one of
+# them a letter and at least one a look-alike. The look-behind lets a match start only where a word
+# starts, so a word is read a few times, not again from every place in it.
+_CHANGING_WORD = re.compile(rb"(?<![A-Za-z0-9@$!])(?=[A-Za-z0-9@$!]*[A-Za-z])(?=[A-Za-z0-9@$!]*[0134578@$!])"
+                            rb"([A-Za-z0-9@$!]{3,})(?![A-Za-z0-9@$!])")
 
 
 def _read_look_alikes(data, reading):
     """Swap look-alikes for letters, but only inside words of 3 or more characters that already
-    hold a real letter. That leaves numbers alone: "73 61 6e" must not turn into words."""
-    def swap(match):
-        word = match.group()
-        return word.translate(reading) if len(word) >= 3 and _HAS_LETTERS.search(word) else word
-    return _MIXED_WORD.sub(swap, data)
+    hold a real letter. That leaves numbers alone: "73 61 6e" must not turn into words.
+
+    Only the words that change are picked out, and they are translated in one list (Step 43):
+    before, every word was handed to a Python function, even the many a reading leaves alone."""
+    parts = _CHANGING_WORD.split(data)   # the text between the words that change, then each such word
+    parts[1::2] = [word.translate(reading) for word in parts[1::2]]
+    return b"".join(parts)
 
 
 def english_score(data):
