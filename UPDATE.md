@@ -16,6 +16,7 @@ its own, with its own branch and pull request; when one is built, its lines move
 | 41. GIF pieces stop at their end | A GIF found inside another file is cut out where it ends: a disk scan examines 212 MB, not 677 |
 | 42. ELF and SQLite pieces stop at their end | A program or a database found inside another file is cut out where its own header says it ends |
 | 43. Faster decoding | Decode takes about a third less time on ordinary text, and finds the same |
+| 38b. Brief scans try steghide's clues | `--brief --steghide` tries the passphrases written in the file (a comment, a metadata field), as the usual scan does |
 
 ### Step 36: faster disk images
 
@@ -92,6 +93,15 @@ its own, with its own branch and pull request; when one is built, its lines move
   no longer hands every word to a Python function. It also works out which one-byte XOR keys could make a flag
   from the bytes a result holds, once, instead of searching the result twice for each of the 255 keys.
 - Over 60 documentation texts in WSL (701 KB), decode took 29.3 s, not 45.2, and found the same in every one.
+
+### Step 38b: brief scans try steghide's clues
+
+- A fix to Step 38, built after Step 43. `--brief --steghide` ran steghide with only the empty passphrase and
+  any typed with `--passphrase`. The passphrases written in the file (in a comment, a metadata field, a decoded
+  line) are listed by a check of their own, which a brief scan leaves out, and naming steghide didn't bring it
+  in. Now a check says which checks it builds on, and naming its tool brings those in too.
+- Of the 16 flags a brief scan of the samples misses, 14 came back with their program named; now all 16 do.
+  The last two are in pictures whose passphrase is written in their comment and in their EXIF Artist field.
 
 ## Next
 

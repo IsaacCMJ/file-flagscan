@@ -11,7 +11,8 @@ from pathlib import Path
 from unittest import mock
 
 import make_samples
-from tests.helpers import blocks, run, sample
+from tests.helpers import INSTALLED, blocks, run, sample
+from tests.test_steghide import FakeSteghide
 from toolkit import cli, tools
 from toolkit.checks import load_checks
 from toolkit.config import load_config
@@ -112,6 +113,32 @@ class BriefScan(unittest.TestCase):
             document = json.loads(report.read_text(encoding="utf-8"))
         self.assertEqual(document["profile"], "brief")
         self.assertEqual(document["summary"][-1], cli.BRIEF_END)
+
+
+class AToolNamedWithIt(unittest.TestCase):
+    """Step 38b: a tool named with --brief brings the checks its check builds on. steghide tries the
+    passphrases written in the file, which the passphrase_clues check lists, as in the usual scan."""
+
+    def test_steghide_tries_the_clues_in_the_file(self):
+        fake = FakeSteghide(passphrase="old pier")
+        with mock.patch.object(tools, "run", fake):
+            code, out, _ = run("sample", sample("steghide_clue_comment.jpg"), "--brief", "--steghide")
+        block = blocks(out)["steghide_clue_comment.jpg"]
+        self.assertEqual(code, 0)
+        self.assertEqual(fake.tried(), ["", "old pier"])
+        self.assertIn('came out with "old pier", a clue from the comment', block)
+        self.assertEqual(list(steps(block))[-2:], ["Passphrase clues", "Steghide"])
+
+    def test_without_steghide_no_clues_are_listed(self):
+        _, out, _ = run("sample", sample("steghide_clue_comment.jpg"), "--brief")
+        self.assertNotIn("Passphrase clues", out)
+
+    @unittest.skipUnless(INSTALLED["steghide"], "needs steghide installed (here or in WSL)")
+    def test_the_clue_samples_give_their_flag(self):
+        for name in ("steghide_clue_comment.jpg", "steghide_clue_artist.jpg"):
+            with self.subTest(sample=name):
+                _, out, _ = run("sample", sample(name), "--brief", "--steghide")
+                self.assertIn(f"[+] {make_samples.CLUE_FLAG}", out)
 
 
 class DetailedScan(unittest.TestCase):

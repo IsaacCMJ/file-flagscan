@@ -380,7 +380,7 @@ python -m unittest discover -s tests
 start with `sample`, so `python flagscan.py sample samples/base64.txt` shows a check at work. The tests make
 their own fresh copy of the samples and check what flagscan says about each one.
 
-The whole suite has 1,045 tests. It takes about 13 minutes on Windows and 7 in WSL, most of it spent in the
+The whole suite has 1,051 tests. It takes about 13 minutes on Windows and 7 in WSL, most of it spent in the
 outside tools. Without Pillow, the 62 tests that need it are skipped.
 
 [UPDATE.md](UPDATE.md) logs every change since v1.0 and lists the ideas waiting to be built.

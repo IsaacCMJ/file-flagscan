@@ -165,6 +165,20 @@ class Lists(unittest.TestCase):
         chosen = self.chosen({"zsteg", "pngcheck", "binwalk", "exiftool"})
         self.assertEqual([name for name in chosen if name in TOOL_CHECKS], ["exiftool", "binwalk", "pngcheck", "zsteg"])
 
+    def test_a_tool_named_brings_the_checks_it_builds_on(self):
+        """Step 38b: steghide tries the clues the passphrase_clues check lists, so a list that leaves that
+        check out (the brief one) takes it in with steghide, just before it."""
+        brief = self.CONFIG["sequence"]["default"]["brief"]
+        self.assertEqual(self.chosen({"steghide"}, "brief"), brief + ["passphrase_clues", "steghide"])
+        self.assertEqual(self.chosen(set(), "brief"), brief)
+        self.assertEqual(self.chosen({"steghide"}), [name for name in self.QUICK if name not in TOOL_CHECKS
+                                                     or name == "steghide"], "where a list has both, nothing moves")
+
+    def test_exiftool_named_too_comes_before_the_clues(self):
+        """exiftool's fields are clues too (Step 27), so with both named it runs before the clue check."""
+        self.assertEqual(self.chosen({"steghide", "exiftool"}, "brief")[-4:],
+                         ["archives", "exiftool", "passphrase_clues", "steghide"])
+
     def test_a_file_types_own_list_changes_too(self):
         config = {**self.CONFIG, "sequence": {**self.CONFIG["sequence"],
                                               "png": {"quick": ["file_type", "flag_search", "pngcheck"]}}}
@@ -208,6 +222,18 @@ class EveryTool(unittest.TestCase):
     def test_the_help_names_every_option(self):
         for option in ["--no-tools"] + [f"--{choice}" for choice in tools.CHOICES]:
             self.assertIn(option, cli.USAGE)
+
+    def test_what_a_check_uses_comes_before_it(self):
+        """Step 38b: each check a check `uses` is a real check, and comes before it in every list that has both."""
+        self.assertEqual(CHECKS["steghide"].uses, ("passphrase_clues",))
+        for name, item in CHECKS.items():
+            for used in item.uses:
+                with self.subTest(check=name, uses=used):
+                    self.assertIn(used, CHECKS)
+                    for lists in load_config()["sequence"].values():
+                        for names in lists.values():
+                            if name in names and used in names:
+                                self.assertLess(names.index(used), names.index(name))
 
 
 if __name__ == "__main__":

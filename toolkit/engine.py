@@ -64,7 +64,9 @@ def choose_tools(config, profile, checks, picked):
     """The config for a scan told which outside tools to use (Step 34b). `picked` holds names from
     tools.CHOICES: the tools named (--binwalk --zsteg), or none for --no-tools. Each list of `profile`
     leaves out every check that needs a program not picked, and takes in each check of a tool picked that
-    it doesn't list (zsteg in a quick scan), where the full profile has it. A copy: `config` isn't changed."""
+    it doesn't list (zsteg in a quick scan), where the full profile has it, with the checks it `uses`
+    (Step 38b: --brief --steghide brings passphrase_clues, whose clues steghide tries). A copy: `config`
+    isn't changed."""
     allowed = {program for choice in picked for program in CHOICES[choice]}
 
     def programs(name):
@@ -74,6 +76,8 @@ def choose_tools(config, profile, checks, picked):
         return all(program in allowed for program in programs(name))
 
     wanted = [name for name in checks if programs(name) and runs(name)]
+    # each with the checks it builds on just before it, each once (Step 38b)
+    wanted = list(dict.fromkeys(used for name in wanted for used in (*checks[name].uses, name) if runs(used)))
     sequences = {key: dict(lists) for key, lists in config.get("sequence", {}).items()}
     default = sequences.get("default", {})
     for lists in sequences.values():
