@@ -15,7 +15,9 @@ An archive piece stops where the archive ends too (Step 37): a gzip or 7z here, 
 xz and tar pieces binwalk cuts out. A compressed stream has no end marker, so it is unpacked, up
 to 1 GB, with the output thrown away; one that is damaged, cut short or bigger stops where
 unpacking stopped (Isaac's choice). On a 210 MB disk, 35 gzip pieces had taken 5.9 GB, for
-0.15 MB of gzips. Other pieces (GIF, PDF, ELF, RAR, SQLite) still run to the end.
+0.15 MB of gzips. A GIF piece stops after its trailer, found by walking its blocks, or where its
+blocks stop adding up (Step 41): on the same disk, three pieces cut at "GIF89a" in documentation
+had taken 155 MB each. Other pieces (PDF, ELF, RAR, SQLite) still run to the end.
 
 On a disk image, the disk image check (which runs first) scans each file on the disk itself. A
 signature inside one of those files isn't cut out again: one note names them (Step 36). See
@@ -159,9 +161,58 @@ def zip_piece_end(data):
     return None
 
 
-# How a piece cut out at a signature finds its end (Step 36). Not PDFs: an edited PDF has an %%EOF
-# per save, and a piece cut at the first one would lose the later saves.
-PIECE_ENDS = {"png": png_end, "jpg": jpeg_end, "zip": zip_piece_end}
+def gif_walk(data):
+    """Walk the blocks of a GIF that starts the data (Step 41): (where the walk ended, how). A GIF has no
+    length anywhere, but every block says how long it is: the header and screen size, a colour table
+    whose size the screen size gives, then extensions (21) and pictures (2C), each made of sub-blocks
+    that start with their length and end with an empty one, and last the trailer byte (3B). "end": just
+    after the trailer; "broken": just after a byte where no block can start, as in text that only
+    mentions GIF89a; "short": the data ran out first."""
+    if len(data) < 13:
+        return len(data), "short"
+    if data[:6] not in (b"GIF87a", b"GIF89a"):
+        return 6, "broken"
+    at = 13 + (3 << ((data[10] & 7) + 1) if data[10] & 0x80 else 0)   # after the global colour table
+    while at < len(data):
+        kind = data[at]
+        if kind == 0x3B:
+            return at + 1, "end"
+        if kind == 0x21:   # an extension: its label, then sub-blocks
+            at += 2
+        elif kind == 0x2C:   # a picture: where it sits and its size, a colour table, then the compressed pixels
+            if at + 10 > len(data):
+                return len(data), "short"
+            flags = data[at + 9]
+            at += 10 + (3 << ((flags & 7) + 1) if flags & 0x80 else 0) + 1   # the 1: LZW's starting code size
+        else:
+            return at + 1, "broken"
+        while at < len(data) and data[at]:   # sub-blocks, up to the empty one
+            at += data[at] + 1
+        at += 1
+    return len(data), "short"
+
+
+def gif_end(data):
+    """Where a GIF that starts the data ends, after its trailer byte; None when its blocks don't add
+    up or the data is cut short (Step 41)."""
+    at, how = gif_walk(data)
+    return at if how == "end" else None
+
+
+def stops_where_it_breaks(walk):
+    """A piece's end from a walk of its blocks (Step 41): where it ends, or just after the byte where its
+    blocks stopped adding up, as an archive piece stops where unpacking stopped (Isaac's choice in Step
+    37). None when the data ran out first, so more of it is looked through, and the piece of a file
+    that is only cut short runs to the end of the data."""
+    def finder(data):
+        at, how = walk(data)
+        return None if how == "short" else at
+    return finder
+
+
+# How a piece cut out at a signature finds its end (Step 36; a GIF since Step 41). Not PDFs: an edited
+# PDF has an %%EOF per save, and a piece cut at the first one would lose the later saves.
+PIECE_ENDS = {"png": png_end, "jpg": jpeg_end, "zip": zip_piece_end, "gif": stops_where_it_breaks(gif_walk)}
 WINDOWS = (1 << 20, 1 << 24, 1 << 28)   # how much is looked through for an end, a step at a time
 
 # Where an archive ends. A compressed stream (gzip, bzip2, xz) has no end marker: only unpacking it
@@ -283,7 +334,7 @@ ARCHIVE_STOPS = {
 
 def piece(data, offset, kind):
     """The piece of `data` from `offset` to where the file of this kind that starts there really
-    ends. A PNG, JPEG or zip's end is looked for in the first megabyte, then in more, so a small
+    ends. A PNG, JPEG, zip or GIF's end is looked for in the first megabyte, then in more, so a small
     picture near the start of a big disk doesn't mean copying the whole rest of the disk; the piece
     runs to the end of the data when no end is found. An archive stops at its end, or where
     unpacking stopped (Step 37). Any other kind runs to the end of the data."""

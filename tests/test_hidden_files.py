@@ -4,6 +4,7 @@ image check scans aren't cut out again; since Step 37, an archive piece stops wh
 ends, or where unpacking stopped."""
 import bz2
 import gzip
+import io
 import lzma
 import struct
 import tempfile
@@ -159,7 +160,7 @@ class PieceEnds(unittest.TestCase):
         big = make_samples.png_bytes(extra=make_samples.text_chunk(b"Comment", b"x" * 1_500_000))   # past the first megabyte
         data = make_samples.unreadable(10) + big + make_samples.unreadable(100)
         self.assertEqual(hidden.piece(data, 10, "png"), big)
-        self.assertEqual(hidden.piece(data, 10, "gif"), data[10:], "a kind without an end of its own")
+        self.assertEqual(hidden.piece(data, 10, "elf"), data[10:], "a kind without an end of its own")
 
     def test_a_zip_cut_from_a_big_file_can_be_opened(self):
         # Python can't open a zip followed by more than 64 KB: cut to the end of the file, this one
@@ -258,8 +259,90 @@ class ArchivePieceEnds(unittest.TestCase):
                          "a first header that can't be read: its block")
 
     def test_other_kinds_still_run_to_the_end(self):
-        data = b"x" * 7 + b"GIF89a" + make_samples.unreadable(300)
-        self.assertEqual(hidden.piece(data, 7, "gif"), data[7:])
+        data = b"x" * 7 + b"\x7fELF" + make_samples.unreadable(300)   # a GIF stopped running to the end in Step 41
+        self.assertEqual(hidden.piece(data, 7, "elf"), data[7:])
+
+
+def gif_bytes(pictures=1, comment=b"", local=False):
+    """A GIF of 1 x 1 pixel built by hand (Step 41): a 2-colour table, a comment in sub-blocks of up to
+    255 bytes, and for each picture a timing block, then the picture, with a colour table of its own
+    when `local`."""
+    out = b"GIF89a" + struct.pack("<HHBBB", 1, 1, 0x80, 0, 0) + b"\x00\x00\x00\xff\xff\xff"
+    if comment:
+        parts = [comment[at:at + 255] for at in range(0, len(comment), 255)]
+        out += b"\x21\xfe" + b"".join(bytes([len(part)]) + part for part in parts) + b"\x00"
+    for _ in range(pictures):
+        out += b"\x21\xf9\x04\x00\x0a\x00\x00\x00"   # 0.1 s a picture
+        out += b"\x2c" + struct.pack("<HHHHB", 0, 0, 1, 1, 0x80 if local else 0)
+        out += (b"\xff\x00\x00\x00\xff\x00" if local else b"") + b"\x02\x02\x44\x01\x00"   # its one pixel
+    return out + b"\x3b"
+
+
+class GifPieceEnds(unittest.TestCase):
+    """A GIF piece stops after its trailer, found by walking its blocks, or just after the byte where its
+    blocks stopped adding up (Step 41). Before, it ran to the end of the file it was cut from: on the 210
+    MB test disk, three pieces cut at "GIF87a" and "GIF89a" in documentation, of 155 MB each."""
+
+    def test_a_gif_stops_at_its_end(self):
+        for gif in (gif_bytes(), gif_bytes(pictures=3, comment=b"a comment", local=True),
+                    gif_bytes(comment=b"x" * 1000)):
+            with self.subTest(size=len(gif)):
+                self.assertEqual(hidden.gif_end(gif + make_samples.unreadable(300)), len(gif))
+                self.assertEqual(pieces(make_samples.unreadable(100) + gif + make_samples.unreadable(300)), [gif])
+
+    def test_a_gif_python_draws(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow isn't installed")
+        frames = [Image.new("RGB", (30, 20), colour) for colour in ("red", "green", "blue")]
+        saved = io.BytesIO()
+        frames[0].save(saved, "GIF", save_all=True, append_images=frames[1:], loop=0, comment=b"made by Pillow")
+        gif = saved.getvalue()
+        self.assertEqual(Image.open(io.BytesIO(gif)).n_frames, 3)
+        self.assertEqual(hidden.piece(b"x" * 9 + gif + b"\x00" * 500, 9, "gif"), gif)
+
+    def test_the_gif_built_by_hand_opens(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow isn't installed")
+        with Image.open(io.BytesIO(gif_bytes(pictures=2, local=True))) as picture:
+            self.assertEqual((picture.size, picture.n_frames), ((1, 1), 2))
+
+    def test_a_big_gif_is_looked_through_a_step_at_a_time(self):
+        gif = gif_bytes(comment=b"y" * 1_500_000)   # past the first megabyte
+        self.assertEqual(hidden.piece(make_samples.unreadable(10) + gif + make_samples.unreadable(100), 10, "gif"), gif)
+
+    def test_a_cut_short_gif_runs_to_the_end(self):
+        gif = gif_bytes(pictures=2)
+        for short in (gif[:-1], gif[:20], gif[:8]):   # no trailer; in the middle of a block; in the header
+            with self.subTest(size=len(short)):
+                self.assertIsNone(hidden.gif_end(short))
+                self.assertEqual(hidden.gif_walk(short), (len(short), "short"))
+                self.assertEqual(hidden.piece(b"x" * 5 + short, 5, "gif"), short)
+
+    def test_a_broken_gif_stops_where_its_blocks_stop_adding_up(self):
+        gif = gif_bytes(pictures=2)
+        broken = gif[:19] + b"\x99" + gif[20:]   # no block starts with 99 (the first comes after the colour table)
+        self.assertIsNone(hidden.gif_end(broken))
+        self.assertEqual(hidden.piece(b"x" * 5 + broken + make_samples.unreadable(300), 5, "gif"), broken[:20])
+        self.assertIsNone(hidden.gif_end(b"GIF90a" + gif[6:]), "not a GIF")
+
+    def test_text_that_mentions_gif89a_gives_a_small_piece(self):
+        # what binwalk took for GIFs on the test disk: "GIF89a" in documentation
+        text = b"<li>Added support for GIF89a)\n<li>Added the ability to read files " * 2000
+        at = text.index(b"GIF89a")
+        self.assertEqual(hidden.gif_walk(text[at:]), (14, "broken"))
+        self.assertEqual(hidden.piece(text, at, "gif"), text[at:at + 14])
+
+    def test_the_block_shows_just_the_gif(self):
+        gif = gif_bytes(comment=b"made by hand")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "holds_a_gif.dat"
+            path.write_bytes(make_samples.unreadable(300) + gif + make_samples.unreadable(5000))
+            _, out, _ = run("sample", path, "--no-tools")
+        self.assertTrue(blocks(out)["holds_a_gif_0x12c.gif"].startswith(f"[holds_a_gif_0x12c.gif] {len(gif)} bytes"))
 
 
 def on_disk(image, files):

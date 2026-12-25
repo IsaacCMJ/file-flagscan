@@ -13,6 +13,7 @@ its own, with its own branch and pull request; when one is built, its lines move
 | 38. A brief and a detailed scan | `--brief` takes a first look in seconds with flagscan's own checks; `--detailed` runs every check with bigger limits and follows every file inside |
 | 39. One long line | A text written on one long line is split into lines at once: a 1.6 MB one took 5.7 hours |
 | 40. Faster signature search | Hidden files finds files inside about 25 times faster |
+| 41. GIF pieces stop at their end | A GIF found inside another file is cut out where it ends: a disk scan examines 212 MB, not 677 |
 
 ### Step 36: faster disk images
 
@@ -64,11 +65,20 @@ its own, with its own branch and pull request; when one is built, its lines move
   the signature is checked where they are: the 210 MB test disk takes 1.2 s, not 32, and the same 1,204
   signatures are found.
 
+### Step 41: GIF pieces stop at their end
+
+- A GIF has no length anywhere, but each of its blocks says how long it is, so walking them finds the trailer
+  byte that ends it. A GIF found inside another file is now cut out there, by hidden files and by binwalk.
+- A piece whose blocks stop adding up stops just after the byte where they did, as an archive piece stops
+  where unpacking stopped. On the 210 MB test disk, binwalk took "GIF87a" and "GIF89a" in documentation for
+  three GIFs, and each piece ran 155 MB, to the end of the disk. A GIF that is only cut short still runs to
+  the end.
+- The scan of that disk now examines 212 MB, not 677, and takes 6.9 minutes in WSL, not 8.3. The three pieces
+  are 14 bytes each.
+
 ## Next
 
-Built, each in a pull request of its own, to be merged in this order:
-
-- **41. GIF pieces stop at their end:** a GIF found inside another file ran to the end of that file.
+The next step is picked from Waiting.
 
 ## Waiting
 

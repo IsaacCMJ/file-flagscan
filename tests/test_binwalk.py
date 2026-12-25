@@ -223,6 +223,14 @@ class NewFinds(unittest.TestCase):
         findings = check_with(table((300, "xz compressed data"), (at, "POSIX tar archive (GNU)")), data)
         self.assertEqual([piece.data for piece in cut_out(findings)], [packed, tar[:1024]])
 
+    def test_a_gif_stops_where_it_ends(self):
+        # Step 41: a GIF binwalk finds is cut out up to its trailer
+        from tests.test_hidden_files import gif_bytes
+        gif = gif_bytes(pictures=2, comment=b"inside")
+        data = make_samples.unreadable(300) + gif + make_samples.unreadable(400)
+        findings = check_with(table((300, "GIF image data, version \"89a\", 1 x 1")), data)
+        self.assertEqual([piece.data for piece in cut_out(findings)], [gif])
+
     def test_a_find_flagscan_cant_open_is_only_noted(self):
         data = make_samples.unreadable(300) + b"\x5d\x00\x00\x80\x00" + make_samples.unreadable(50)
         findings = check_with(table((300, "LZMA compressed data, properties: 0x5D")), data)
