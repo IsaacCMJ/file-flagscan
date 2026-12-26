@@ -92,13 +92,21 @@ def base32_decode(data):
         pass
 
 
+_HEX_SEPARATORS = re.compile(r"0x|\\x|[\s:,]", re.IGNORECASE)   # also accepts 0x41, \x41, 41:42, 41 42
+_HEX_DIGITS = re.compile(r"[0-9a-fA-F]+")
+# A character that is neither a hex digit nor part of a separator: a text holding one isn't hex, since taking the
+# separators out leaves it there. Looked for first (Step 47), so prose is refused at the first such character,
+# instead of after the separators were taken out of all of it.
+_NOT_HEX = re.compile(r"[^0-9a-fA-FxX\\\s:,]")
+
+
 @decoder("hex", title="Hex Decode", refused="not hex")
 def hex_decode(data):
     text = _text(data)
-    if not text:
+    if not text or _NOT_HEX.search(text):
         return
-    text = re.sub(r"0x|\\x|[\s:,]", "", text, flags=re.IGNORECASE)   # also accepts 0x41, \x41, 41:42, 41 42
-    if len(text) >= 8 and len(text) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", text):
+    text = _HEX_SEPARATORS.sub("", text)
+    if len(text) >= 8 and len(text) % 2 == 0 and _HEX_DIGITS.fullmatch(text):
         yield "hex", bytes.fromhex(text)
 
 
@@ -236,12 +244,37 @@ def _show_key(key):
 _ALL_BYTES = bytes(range(256))
 
 
-def single_byte_keys(data):
+def single_byte_keys(data, starts=()):
     """The one-byte XOR keys worth trying on the data, smallest first. A flag needs a "{" and a "}", so
     only a key that turns bytes the data holds into both. The keys come from the byte values the data
-    holds, found once (Step 43): before, the data was searched twice for each of the 255 keys."""
+    holds, found once (Step 43): before, the data was searched twice for each of the 255 keys.
+
+    A flag also begins with one of `starts` (see known_starts), which hold its prefix in every case the
+    flag pattern accepts, so a key must also turn two bytes in a row of the data into the last two of one
+    of them, such as "e{" or "E{" (Step 47), instead of XORing all the data and searching it for a flag."""
     present = _ALL_BYTES.translate(None, _ALL_BYTES.translate(None, data))   # each value the data holds, once
-    return sorted({byte ^ 0x7B for byte in present} & {byte ^ 0x7D for byte in present} - {0})
+    keys = {byte ^ 0x7B for byte in present} & {byte ^ 0x7D for byte in present} - {0}
+    ends = {start[-2:] for start in starts if len(start) > 1}
+    if ends:
+        keys &= _keys_making(data, ends)
+    return sorted(keys)
+
+
+def _keys_making(data, pairs):
+    """The one-byte keys that turn two bytes in a row of the data into one of `pairs`, found for all keys at once:
+    a key turns bytes a, b into p, q only where a XOR b is p XOR q (the key cancels out), and the key is then
+    b XOR q. So each byte is XORed with the next (as two big numbers), and the places holding p XOR q give the
+    keys."""
+    if len(data) < 2:
+        return set()
+    between = (int.from_bytes(data[:-1], "big") ^ int.from_bytes(data[1:], "big")).to_bytes(len(data) - 1, "big")
+    keys = set()
+    for first, second in pairs:
+        place = between.find(first ^ second)
+        while place != -1:
+            keys.add(data[place + 1] ^ second)
+            place = between.find(first ^ second, place + 1)
+    return keys
 
 
 def xor_attacks(data, pattern, starts):
@@ -250,7 +283,7 @@ def xor_attacks(data, pattern, starts):
         return
     found = set()
     # 1) single-byte key: only 255 possibilities, so try them all (those that can make a flag).
-    for key in single_byte_keys(data):
+    for key in single_byte_keys(data, starts):
         for match in pattern.finditer(data.translate(_XOR_TABLES[key])):
             flag = match.group().decode("ascii")
             if flag not in found:
@@ -300,6 +333,10 @@ image picture pixel pixels metadata zip archive extract""".split())
 
 KNOWN_WORDS = COMMON_WORDS | CTF_WORDS   # what the readable score counts as real words
 
+_KNOWN_WORDS = frozenset(word.encode() for word in KNOWN_WORDS)   # as bytes, as _score finds the words (Step 47)
+_BYTE_WEIGHT = {ord(letter): weight for letter, weight in _LETTER_WEIGHT.items()}
+_WORD = re.compile(rb"[a-z]+")
+
 READABLE_ENOUGH = 1.2    # the lowest total score that counts as readable
 ENOUGH_KNOWN_WORDS = 0.25   # at least this share of the letters must sit in common words
 
@@ -327,18 +364,31 @@ def _read_look_alikes(data, reading):
 
     Only the words that change are picked out, and they are translated in one list (Step 43):
     before, every word was handed to a Python function, even the many a reading leaves alone."""
-    parts = _CHANGING_WORD.split(data)   # the text between the words that change, then each such word
-    parts[1::2] = [word.translate(reading) for word in parts[1::2]]
-    return b"".join(parts)
+    return _read_parts(_CHANGING_WORD.split(data), reading)
+
+
+def _read_parts(parts, reading):
+    """A reading of data split by _CHANGING_WORD: the text between the words that change, then each such word."""
+    read = parts[:]
+    read[1::2] = [word.translate(reading) for word in parts[1::2]]
+    return b"".join(read)
 
 
 def english_score(data):
-    """The best of three readings: the data as written, and with look-alike symbols read as letters."""
+    """The best of three readings: the data as written, and with look-alike symbols read as letters.
+
+    The words that a reading changes are found once for both readings, and a reading is scored only when
+    it differs from the data and from the other reading (Step 47): text holding a digit often has no word
+    that a reading changes (a year, a version number), and the two readings differ only where a changing
+    word holds a 1."""
     data = data[:2000]
     plain = _score(data)
     if not _HAS_LOOK_ALIKES.search(data):
         return plain   # nothing to read differently, so skip the extra work
-    return max(plain, *(_score(_read_look_alikes(data, reading)) for reading in LEET_READINGS))
+    parts = _CHANGING_WORD.split(data)
+    if len(parts) == 1:
+        return plain   # no word that a reading changes: each reading is the data as written
+    return max(plain, *map(_score, {_read_parts(parts, reading) for reading in LEET_READINGS}))
 
 
 def _score(data):
@@ -354,15 +404,19 @@ def _score(data):
         return 0.0
     # The word test comes first because it is cheap and nearly all gibberish fails it,
     # which saves weighing every letter of a result that was never going to count.
-    words = re.findall(r"[a-z]+", data.decode("latin-1").lower())
-    known = [word for word in words if word in KNOWN_WORDS]
+    # The words are found in the bytes themselves (Step 47): bytes.lower() makes the same letters a to z as
+    # str.lower() does on the bytes read as Latin-1, which lowers no other byte to one of them.
+    words = _WORD.findall(data.lower())
+    known = [word for word in words if word in _KNOWN_WORDS]
     if len(known) < 2:
         return 0.0   # one known word can be chance (a piece of a flag such as Rot_Thirteen); two is a message
-    letter_count = sum(len(word) for word in words)
+    letters = b"".join(words)
+    letter_count = len(letters)
     word_share = sum(len(word) for word in known) / letter_count
     if word_share < ENOUGH_KNOWN_WORDS:
         return 0.0
-    letter_score = (sum(_LETTER_WEIGHT[char] for word in words for char in word) / letter_count + 1.75) / 0.5
+    # the same weights added in the same order as letter by letter, word by word
+    letter_score = (sum(map(_BYTE_WEIGHT.__getitem__, letters)) / letter_count + 1.75) / 0.5
     return letter_score + word_share
 
 
@@ -537,12 +591,15 @@ def search(piece, pattern, max_chain=DEFAULT_CHAIN, starts=(), readable=None, ta
         data, steps, names, after_rotation = queue.popleft()
         if len(steps) >= max_chain:
             continue
+        text_like = None   # whether the data is text enough for the brute decoders, found once for all (Step 47)
         for item in DECODERS:
             if item.family != "strict":
                 if len(data) > BRUTE_MAX_LENGTH:
                     _count(tally, item.name, "too_long")
                     continue   # brute decoders are too slow on very long pieces...
-                if readable_share(data) < GARBAGE_BELOW:
+                if text_like is None:
+                    text_like = readable_share(data) >= GARBAGE_BELOW
+                if not text_like:
                     _count(tally, item.name, "not_text")
                     continue   # ...and only make sense on text
                 if item.family == "rotation" and after_rotation:

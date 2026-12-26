@@ -20,6 +20,7 @@ its own, with its own branch and pull request; when one is built, its lines move
 | 44. UTF-16 text | What a decoder gives that is UTF-16 text (the hex of a PDF's text, PowerShell's `-EncodedCommand`) is read as text, and a flag written plainly in a UTF-16 text file is found |
 | 45. Binwalk reads files together | The files waiting in one scan share binwalk's runs: on the 210 MB test disk binwalk started 3 times, not 162, and the scan took 111 seconds, not 202 |
 | 46. Exiftool reads files together | The files waiting in one scan share exiftool's runs too: on the test disk exiftool started 4 times, not 200, and the scan took 86 seconds (202 before Step 45) |
+| 47. Decode does less repeated work | Decode took 21.8 seconds instead of 33.1 over the test disk's files, and found the same in every one |
 
 ### Step 36: faster disk images
 
@@ -137,6 +138,16 @@ its own, with its own branch and pull request; when one is built, its lines move
 - In WSL, on the 210 MB test disk: exiftool started 4 times instead of 200 and took 1.1 seconds instead of
   21.8, and the whole scan took 86 seconds instead of 107 (202 before Step 45). Over the samples: 257 starts
   instead of 301. Every file examined gave the same findings.
+
+### Step 47: decode does less repeated work
+
+- On the text files of a disk image, decode spent its time on each decoded result, and some of that work was
+  done twice, or for nothing. The English score now finds the words that its look-alike readings change once
+  for both readings, and scores a reading only when it differs from the text. The hex decoder refuses a text
+  that can't be hex before rewriting all of it. XOR tries a one-byte key only when it can make the end of a
+  flag's start (such as `e{`), worked out for every key at once.
+- In WSL, on the 210 MB test disk: decode took 21.8 seconds instead of 33.1, and the whole scan 78 seconds
+  instead of 86. Over the samples: 0.9 seconds instead of 1.5. Every file examined gave the same findings.
 
 ## Next
 
