@@ -114,6 +114,23 @@ def to_utf8(data):
     return data
 
 
+UTF16_MARKS = (b"\xff\xfe", b"\xfe\xff")   # the byte-order marks: little-endian, big-endian
+
+
+def read_utf16(data):
+    """Bytes that are UTF-16 text, as UTF-8; None for anything else (Step 44). For what a decoder gives:
+    the hex of a PDF's text string, the base64 of PowerShell's -EncodedCommand. The rule is the one a
+    whole file is judged by (_utf16_text): a byte-order mark, or a zero on the same side of most pairs.
+
+    Most decoded results aren't UTF-16, so the zero bytes are counted first: without a mark, at least
+    6 in 10 of the pairs _utf16_text looks at hold a zero, so fewer than 3 zeros in 10 bytes can't be."""
+    end = min(len(data), 4096) // 2 * 2   # the whole pairs _utf16_text looks at
+    if not data.startswith(UTF16_MARKS) and data.count(0, 0, end) * 10 < end * 3:
+        return None
+    flavour = _utf16_text(data)
+    return data[:len(data) // 2 * 2].decode(flavour, "ignore").encode("utf-8") if flavour else None
+
+
 def _special(data):
     """Types whose signature needs more than one fixed run of bytes."""
     if data[:4] == b"RIFF" and data[8:12] == b"WAVE":

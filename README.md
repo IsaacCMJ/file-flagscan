@@ -29,7 +29,7 @@ tools: steghide, zsteg, pngcheck, exiftool, binwalk, mmls, fls, icat, tshark (WS
   Strings: skipped: the file is text, which Decode reads whole
   Base64 Decode: flag found
   Base32 Decode: not base32
-  ... 12 more lines: the other decoders, Dumps and XOR
+  ... 13 more lines: the other decoders, UTF-16, Dumps and XOR
   Hidden files: nothing spotted
   ExifTool: no metadata
   Binwalk: nothing found
@@ -80,7 +80,7 @@ installs it. A check that crashes shows `crashed (see below)` with the error, an
 
 ### Text and encodings
 
-- **Flags in plain sight**, in the raw bytes of any file.
+- **Flags in plain sight**, in the raw bytes of any file, and in a UTF-16 text file read as text.
 - **Strings**: readable text pulled out of a binary file (plain and UTF-16), then run through the decoders.
 - **Decoders**:
   - base64, base32, hex and binary;
@@ -88,7 +88,8 @@ installs it. A check that crashes shows `crashed (see below)` with the error, an
   - URL encoding (`%41`) and Morse;
   - reversed text;
   - Caesar and ROT13 (all 25 shifts), ROT47 and Atbash;
-  - XOR: every 1-byte key, and keys worked out from the flag's known start.
+  - XOR: every 1-byte key, and keys worked out from the flag's known start;
+  - UTF-16 text in what they decode (a PDF's text in hex, PowerShell's `-EncodedCommand`), read as text.
 
   Layers are followed up to 6 deep (base64 of hex of ...). Readable messages that aren't flags are shown too.
 - **XOR on a whole file** of up to 64 KB.
@@ -380,7 +381,7 @@ python -m unittest discover -s tests
 start with `sample`, so `python flagscan.py sample samples/base64.txt` shows a check at work. The tests make
 their own fresh copy of the samples and check what flagscan says about each one.
 
-The whole suite has 1,051 tests. It takes about 13 minutes on Windows and 7 in WSL, most of it spent in the
+The whole suite has 1,074 tests. It takes about 12 minutes on Windows and 8 in WSL, most of it spent in the
 outside tools. Without Pillow, the 62 tests that need it are skipped.
 
 [UPDATE.md](UPDATE.md) logs every change since v1.0 and lists the ideas waiting to be built.

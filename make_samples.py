@@ -1196,7 +1196,8 @@ SAMPLES += [
     Sample("pdf_author.pdf", pdf_with_info(b"<< /Title (Meeting notes) /Author " + pdf_text("sample{pdf_author_field}")
                                            + b" >>"),
            "PDF document", ["sample{pdf_author_field}"],
-           "a flag in a PDF's Author field, stored as UTF-16 in hex: only exiftool reads it", needs="exiftool"),
+           "a flag in a PDF's Author field, stored as UTF-16 in hex: Strings reads the hex, then the UTF-16 "
+           "(Step 44), and exiftool reads the field", "hex -> utf-16"),
     Sample("bzip2_inside.dat", unreadable(400) + bz2.compress(BZIP2_NOTE * 3) + unreadable(200), "unknown data", [],
            "a bzip2 stream in the middle of other data: hidden-files doesn't know the bzip2 signature, binwalk does",
            inside={"bzip2_inside_binwalk_0x190": ["sample{bzip2_in_the_middle}"]}, needs="binwalk"),
@@ -2113,6 +2114,31 @@ SAMPLES += [
            "a gzip in the middle of other data: hidden files cuts it out where the gzip ends, found by unpacking it, "
            "not at the end of the file",
            inside={"gzip_inside_0x12c": ["sample{gzip_cut_where_it_ends}"]}),
+]
+
+
+# Step 44: UTF-16 text has a zero byte between its letters, so a decoder's result that is UTF-16 is read as text
+# too, and a UTF-16 text file is searched for flags as text
+def powershell_encoded(command):
+    """A command the way PowerShell's -EncodedCommand takes it: base64 of UTF-16, little-endian, with no
+    byte-order mark."""
+    return base64.b64encode(command.encode("utf-16-le")).decode()
+
+
+SAMPLES += [
+    Sample("powershell_encoded.txt",
+           ("a scheduled task's action, copied out:\npowershell.exe -NoProfile -WindowStyle Hidden -EncodedCommand "
+            + powershell_encoded("Write-Output 'sample{an_encoded_command}'") + "\n").encode(),
+           "text", ["sample{an_encoded_command}"],
+           "a PowerShell command line with -EncodedCommand: base64 of UTF-16 with no byte-order mark", "base64 -> utf-16"),
+    Sample("hex_utf16.txt", b"the author field, as hex:\n" + pdf_text("sample{hex_then_utf16}")[1:-1] + b"\n",
+           "text", ["sample{hex_then_utf16}"],
+           "hex of UTF-16 text with a byte-order mark (FE FF), the way a PDF stores a text string", "hex -> utf-16"),
+    Sample("utf16_plain_flag.txt",
+           b"\xff\xfe" + "Name   Value\r\n----   -----\r\nflag   sample{plain_in_utf16}\r\n".encode("utf-16-le"),
+           "text (UTF-16)", ["sample{plain_in_utf16}"],
+           "a flag written plainly in a UTF-16 text file, with a byte-order mark and Windows line ends, as Windows "
+           "PowerShell 5.1's > writes", "utf-16"),
 ]
 
 

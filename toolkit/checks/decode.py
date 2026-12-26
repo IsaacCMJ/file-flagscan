@@ -1,6 +1,6 @@
 """Check: decodes encoded text (base64, hex, binary...) and looks for flags in the result."""
 from ..decoding import (DECODERS, DEFAULT_CHAIN, DEFAULT_PIECES, decoder_outcome, first_pieces, known_starts,
-                        search, xor_outcome)
+                        search, utf16_outcome, xor_outcome)
 from ..filetype import to_utf8
 from ..model import Finding, Kind
 from . import check, step
@@ -61,6 +61,8 @@ def decode_findings(data, context, check_name, where_is=None, steps=False, limit
         lines = [Finding(Kind.STEP, f"{item.title}: {decoder_outcome(item, tally.get(item.name, {}))}",
                          check=check_name) for item in DECODERS]
         lines.append(Finding(Kind.STEP, f"XOR (on decoded bytes): {xor_outcome(tally.get('xor', {}))}",
+                             check=check_name))
+        lines.append(Finding(Kind.STEP, f"UTF-16 (on decoded bytes): {utf16_outcome(tally.get('utf16', {}))}",
                              check=check_name))
         if exact and total > len(to_try):
             lines.append(Finding(Kind.STEP, f"Decode: tried {len(to_try):,} of {total:,} lines and words, "

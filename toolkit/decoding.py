@@ -17,6 +17,8 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Callable
 
+from .filetype import read_utf16
+
 
 @dataclass
 class Decoder:
@@ -517,7 +519,8 @@ def search(piece, pattern, max_chain=DEFAULT_CHAIN, starts=(), readable=None, ta
     Pass a dict as `tally` and it records what each decoder did, for the progress report:
     tally[decoder name] counts "decoded" (it turned something into something else), "ran" (a
     brute decoder was let loose on a piece), "too_long", "not_text", and "flags" or "readable"
-    (it was part of a chain that led to one). XOR is recorded under "xor".
+    (it was part of a chain that led to one). XOR is recorded under "xor", and reading a result as
+    UTF-16 text (Step 44: "utf-16" in a chain) under "utf16", where "read" counts the results it read.
 
     Picture a tree: the piece is the root, and every decoder that accepts a result grows a branch
     from it. The search goes level by level (every 1-step decoding, then every 2-step chain...),
@@ -551,12 +554,17 @@ def search(piece, pattern, max_chain=DEFAULT_CHAIN, starts=(), readable=None, ta
                 continue
             if results:
                 _count(tally, item.name, "decoded", len(results))
-            for label, decoded in results:
+            for label, decoded in results:   # (a UTF-16 reading of a result joins the end of the list, below)
                 if not decoded or decoded in seen:
                     continue
                 seen.add(decoded)
                 results_made += 1
-                path, path_names = steps + [label], names + [item.name]
+                is_reading = type(label) is tuple   # a reading's label is its path and its decoders' names
+                if is_reading:
+                    path, path_names = label
+                    _count(tally, "utf16", "read")
+                else:
+                    path, path_names = steps + [label], names + [item.name]
                 holds_flag = False
                 for match in pattern.finditer(decoded):
                     holds_flag = True
@@ -574,19 +582,28 @@ def search(piece, pattern, max_chain=DEFAULT_CHAIN, starts=(), readable=None, ta
                             readable.append((score, decoded, path))
                             for name in set(path_names):
                                 _count(tally, name, "readable")
-                if item.family == "strict" and xor_budget > 0:
-                    # Bytes out of hex or base64 may be XORed data. They aren't always unreadable:
-                    # text XORed with a key of letters often comes out as digits and punctuation.
-                    xor_budget -= 1
-                    _count(tally, "xor", "too_long" if len(decoded) > XOR_MAX_LENGTH else "ran")
-                    for xor_label, flag in xor_attacks(decoded, pattern, starts):
-                        if flag not in flags_found:
-                            flags_found.add(flag)
-                            hits.append((flag, path + [xor_label]))
-                            for name in set(path_names) | {"xor"}:
-                                _count(tally, name, "flags")
+                if item.family == "strict" and not is_reading:
+                    if xor_budget > 0:
+                        # Bytes out of hex or base64 may be XORed data. They aren't always unreadable:
+                        # text XORed with a key of letters often comes out as digits and punctuation.
+                        xor_budget -= 1
+                        _count(tally, "xor", "too_long" if len(decoded) > XOR_MAX_LENGTH else "ran")
+                        for xor_label, flag in xor_attacks(decoded, pattern, starts):
+                            if flag not in flags_found:
+                                flags_found.add(flag)
+                                hits.append((flag, path + [xor_label]))
+                                for name in set(path_names) | {"xor"}:
+                                    _count(tally, name, "flags")
+                    if len(path) < max_chain:
+                        # A result that is UTF-16 text has a zero byte between its letters, so it is read as
+                        # text too, one step further on (Step 44): the hex of a PDF's text string, the base64
+                        # of PowerShell's -EncodedCommand. That reading is text, so XOR isn't tried on it.
+                        text = read_utf16(decoded)
+                        if text:
+                            results.append(((path + ["utf-16"], path_names + ["utf16"]), text))
                 if results_made >= MAX_RESULTS:
                     return hits
+    return hits
     return hits
 
 
@@ -621,3 +638,15 @@ def xor_outcome(counts):
     if counts.get("too_long"):
         return f"skipped: what was decoded is over {XOR_MAX_LENGTH // 1024} KB"
     return "nothing to try (it works on what hex, base64 and the like decode to)"
+
+
+def utf16_outcome(counts):
+    """The progress-report outcome of reading decoded bytes as UTF-16 text inside the decoder search (Step 44)."""
+    if counts.get("flags"):
+        return "flag found"
+    if counts.get("readable"):
+        return "readable text found (see below)"
+    read = counts.get("read", 0)
+    if read:
+        return f"read {read:,} decoded result{'s' if read != 1 else ''} as UTF-16, nothing spotted"
+    return "no decoded result was UTF-16"

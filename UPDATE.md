@@ -17,6 +17,7 @@ its own, with its own branch and pull request; when one is built, its lines move
 | 42. ELF and SQLite pieces stop at their end | A program or a database found inside another file is cut out where its own header says it ends |
 | 43. Faster decoding | Decode takes about a third less time on ordinary text, and finds the same |
 | 38b. Brief scans try steghide's clues | `--brief --steghide` tries the passphrases written in the file (a comment, a metadata field), as the usual scan does |
+| 44. UTF-16 text | What a decoder gives that is UTF-16 text (the hex of a PDF's text, PowerShell's `-EncodedCommand`) is read as text, and a flag written plainly in a UTF-16 text file is found |
 
 ### Step 36: faster disk images
 
@@ -102,6 +103,18 @@ its own, with its own branch and pull request; when one is built, its lines move
   in. Now a check says which checks it builds on, and naming its tool brings those in too.
 - Of the 16 flags a brief scan of the samples misses, 14 came back with their program named; now all 16 do.
   The last two are in pictures whose passphrase is written in their comment and in their EXIF Artist field.
+
+### Step 44: UTF-16 text
+
+- In UTF-16 a letter is two bytes, its own and a zero (`73 00` for `s`), so the flag search walks past it.
+  What a decoder gives that is UTF-16 text is now read as text too, one step further on (`via hex -> utf-16`):
+  searched for flags, shown when it reads like a message, and decoded further. That finds the hex of a PDF's
+  text strings (`<FEFF0073...>`) and the base64 of PowerShell's `-EncodedCommand`. Decode's report has a line
+  for it, `UTF-16 (on decoded bytes): ...`, after the XOR line.
+- A flag written plainly in a UTF-16 text file (as Windows PowerShell 5.1's `>` saves one) was missed even
+  with every program; Flag search now reads such a file as text.
+- A brief scan finds the flag in `pdf_author.pdf`'s Author field, so it misses 15 of the samples' flags, not 16.
+  Over 60 documentation texts, decode takes as long as before and finds the same.
 
 ## Next
 
