@@ -21,6 +21,7 @@ its own, with its own branch and pull request; when one is built, its lines move
 | 45. Binwalk reads files together | The files waiting in one scan share binwalk's runs: on the 210 MB test disk binwalk started 3 times, not 162, and the scan took 111 seconds, not 202 |
 | 46. Exiftool reads files together | The files waiting in one scan share exiftool's runs too: on the test disk exiftool started 4 times, not 200, and the scan took 86 seconds (202 before Step 45) |
 | 47. Decode does less repeated work | Decode took 21.8 seconds instead of 33.1 over the test disk's files, and found the same in every one |
+| 48. Strings on big files | Strings took 4.3 seconds instead of 13.0 on the test disk image, and found the same |
 
 ### Step 36: faster disk images
 
@@ -148,6 +149,16 @@ its own, with its own branch and pull request; when one is built, its lines move
   flag's start (such as `e{`), worked out for every key at once.
 - In WSL, on the 210 MB test disk: decode took 21.8 seconds instead of 33.1, and the whole scan 78 seconds
   instead of 86. Over the samples: 0.9 seconds instead of 1.5. Every file examined gave the same findings.
+
+### Step 48: strings on big files
+
+- On a big file, Strings did work that changed nothing. It searched every one of its strings for the
+  interesting words, though only the first 8 are listed; it tried the pattern for UTF-16 text at every
+  readable byte; and it wrote out the place of every string, though only the first 500 are decoded. Now it
+  reads the strings until the 8 are found, finds UTF-16 text by each byte's class (readable, zero, other)
+  with a plain search, and writes out a place only when it is used.
+- In WSL, on the 210 MB test disk image: Strings took 4.3 seconds instead of 13.0, and the whole scan
+  65 seconds instead of 75. Every file examined gave the same findings.
 
 ## Next
 
