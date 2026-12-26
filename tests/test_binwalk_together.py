@@ -6,7 +6,8 @@ read too share the run, and each one's part of the answer waits on it: exactly w
 alone prints. The engine tells each check which waiting targets it will run on (Context.waiting).
 
 Most tests stand in a fake binwalk that answers the way the real one does. RealBinwalk runs the real
-program and is skipped where it isn't installed.
+program and is skipped where it isn't installed. Which waiting files share a run is the tool adapter's
+rule since Step 46, which exiftool uses too: its tests are in test_exiftool_together.py.
 """
 import bz2
 import unittest
@@ -104,36 +105,6 @@ class Parts(unittest.TestCase):
                 self.assertIsNone(binwalk_module._parts(result, names))
 
 
-class Sharing(unittest.TestCase):
-    """Which of the files waiting in the scan share a file's run."""
-
-    def told(self, *waiting):
-        return Context(PREFIX, load_config(), waiting=lambda: tuple(waiting))
-
-    def test_the_files_binwalk_will_read_too_oldest_first(self):
-        first, second = Target("a.bin", b"one"), Target("b.bin", b"two")
-        self.assertEqual(binwalk_module._sharing(Target("x.bin", b"x"), self.told(first, second)), [first, second])
-
-    def test_not_a_piece_binwalk_leaves_alone_nor_a_file_something_waits_on(self):
-        piece = Target("x_0x10.png", PNG, skip_checks=("hidden_files",))
-        ready, told_alone, new = Target("r.bin", b"ready"), Target("t.bin", b"told"), Target("n.bin", b"new")
-        ready.prepared["binwalk"] = ran(alone())
-        told_alone.prepared["binwalk"] = binwalk_module.ALONE
-        self.assertEqual(binwalk_module._sharing(Target("x.bin", b"x"), self.told(piece, ready, told_alone, new)), [new])
-
-    def test_at_most_so_many_files_and_bytes(self):
-        small = [Target(f"{n}.bin", bytes([n]) * 2) for n in range(5)]
-        with mock.patch.object(binwalk_module, "TOGETHER_MOST", 3), mock.patch.object(binwalk_module, "TOGETHER_BYTES", 100):
-            self.assertEqual(binwalk_module._sharing(Target("x.bin", b"xx"), self.told(*small)), small[:2])
-            too_big = Target("big.bin", bytes(99))   # 2 and 99 bytes: over 100
-            self.assertEqual(binwalk_module._sharing(Target("x.bin", b"xx"), self.told(too_big, small[0])), [small[0]])
-            self.assertEqual(binwalk_module._sharing(Target("huge.bin", bytes(101)), self.told(*small)), [])
-
-    def test_outside_a_scan_a_file_runs_alone(self):
-        self.assertIsNone(Context(PREFIX, load_config()).waiting)
-        self.assertEqual(binwalk_module._sharing(Target("x.bin", b"x"), Context(PREFIX, load_config())), [])
-
-
 class TheScansQueue(unittest.TestCase):
     """The engine tells each check which targets waiting in its queue it will run on too."""
 
@@ -194,7 +165,7 @@ class InAScan(unittest.TestCase):
         return runs, found
 
     def each_alone(self):
-        with mock.patch.object(binwalk_module, "TOGETHER_MOST", 1):
+        with mock.patch.object(tools, "SHARE_MOST", 1):
             return self.scan_with(binwalk_answer)
 
     def test_the_files_waiting_share_one_run_and_each_gets_what_a_run_alone_gives(self):
@@ -217,7 +188,7 @@ class InAScan(unittest.TestCase):
 
     def test_a_file_too_big_to_share_runs_alone_and_the_others_still_share(self):
         children = [("one.bin", b"the first child"), ("big.bin", b"b" * 40), ("two.bin", b"the second child")]
-        with mock.patch.object(binwalk_module, "TOGETHER_BYTES", 32):
+        with mock.patch.object(tools, "SHARE_BYTES", 32):
             runs, _ = self.scan_with(binwalk_answer, children)
         self.assertEqual(runs, [["in.bin"], ["in.bin", "1.bin"], ["in.bin"]])   # one.bin with two.bin, then big.bin
 

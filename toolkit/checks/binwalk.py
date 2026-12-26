@@ -51,13 +51,14 @@ Files read together (Step 45)
 Most of each run is binwalk starting: it loads its modules and their plugins every time, about 0.6
 seconds in WSL and 1.5 from Windows, while reading ten small files in one run takes no longer than
 reading one. So when binwalk is about to read a file, the files waiting in the same scan that it will
-read too (the engine's Context.waiting) share the run, up to TOGETHER_MOST files and TOGETHER_BYTES in
-all; each one's part of the answer waits on it (Target.prepared) until its turn comes. Given more than
+read too (the engine's Context.waiting) share the run, up to 100 files and 16 MB in all (the tool
+adapter's shared(), which exiftool uses too since Step 46); each one's part of the answer waits on it
+(Target.prepared) until its turn comes. Given more than
 one file, binwalk adds a few lines naming each (Scan Time, Target File, MD5 Checksum, Signatures), and
 nothing else changes: it keeps nothing from one file to the next. Those lines are taken out, which
 leaves exactly what a run on that file alone prints. A run that ends badly, writes anything as an
 error, or doesn't give one part for each file isn't used: its files run alone, as before, and aren't
-tried together again. A file bigger than TOGETHER_BYTES runs alone too.
+tried together again. A file bigger than 16 MB runs alone too.
 """
 import os
 import re
@@ -91,11 +92,8 @@ WINDOW = 65536   # enough of a file's first bytes for identify() to name its typ
 # The advice in flagscan.toml that this check carries out: "binwalk <file>", but not "binwalk -e",
 # which saves what it finds to disk (see ALREADY_DONE_BY in advisor.py).
 RUN_IT = re.compile(r":\s*binwalk\s+(?!-e\b)")
-TOGETHER_MOST = 100                 # the most files one run of binwalk reads (Step 45)
-TOGETHER_BYTES = 16 * 1024 * 1024   # and the most bytes in all
 SCAN_TIME = re.compile(rb"^Scan Time:", re.MULTILINE)   # where binwalk starts its part for each of several files
 TARGET_FILE = re.compile(rb"^Target File:[ \t]*(.*?)[ \t]*$", re.MULTILINE)   # the file that part is for
-ALONE = "run alone"   # what waits on a file whose shared run wasn't used: a run of its own
 
 
 def read_table(output):
@@ -104,38 +102,16 @@ def read_table(output):
 
 
 def _answer(target, context, seconds):
-    """binwalk's answer for this file: its part of a run it shared, if one waits on it, or else a run of its own,
-    shared with the files waiting in the scan that binwalk will read too, where they can (Step 45)."""
-    ready = target.prepared.pop("binwalk", None)
-    if isinstance(ready, tools.Result):
-        return ready
-    others = [] if ready == ALONE else _sharing(target, context)
-    if others:
-        files = {"in.bin": target.data}
-        files.update((f"{number}.bin", other.data) for number, other in enumerate(others, 1))
+    """binwalk's answer for this file, read along with the files waiting in the scan where they can share a run
+    (Step 45). A piece of a file binwalk has already read is left out: the check doesn't run binwalk on it."""
+    def together(targets):
+        files = tools.copies(targets)
         parts = _parts(tools.run("binwalk", list(files), files, seconds), files)
-        for number, other in enumerate(others, 1):
-            other.prepared["binwalk"] = parts[f"{number}.bin"] if parts else ALONE
-        if parts:
-            return parts["in.bin"]
-    return tools.run("binwalk", ["in.bin"], {"in.bin": target.data}, seconds)
+        return None if parts is None else [parts[name] for name in files]
 
-
-def _sharing(target, context):
-    """The files waiting in the scan that can share this file's run of binwalk, oldest first: those binwalk will
-    read too with no answer waiting on them, while the run holds at most TOGETHER_MOST files and TOGETHER_BYTES in
-    all. Outside a scan, or for a file bigger than that, none."""
-    if context.waiting is None or len(target.data) > TOGETHER_BYTES:
-        return []
-    others, total = [], len(target.data)
-    for other in context.waiting():
-        if len(others) + 1 >= TOGETHER_MOST:
-            break
-        if "hidden_files" in other.skip_checks or "binwalk" in other.prepared or total + len(other.data) > TOGETHER_BYTES:
-            continue   # a piece binwalk leaves alone (see the check), one with an answer waiting, or too big to fit
-        others.append(other)
-        total += len(other.data)
-    return others
+    return tools.shared("binwalk", target, context,
+                        lambda one: tools.run("binwalk", ["in.bin"], {"in.bin": one.data}, seconds), together,
+                        leave=("hidden_files",))
 
 
 def _parts(result, names):

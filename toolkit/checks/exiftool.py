@@ -44,6 +44,11 @@ exiftool runs through the tool adapter (toolkit/tools.py), here or inside WSL, o
 every scan (Isaac's choice): about a third of a second each from Windows. The copy is always
 called in.bin, so exiftool goes by the bytes alone: named in.pcap, a good network capture got
 "File format error", because the name made exiftool expect a format it then couldn't find.
+Since Step 46 the files waiting in one scan share a run of exiftool, as binwalk's do (Step 45: the
+tool adapter's shared()). Given several files, exiftool answers with one JSON object for each, the same
+as a run on that file alone gives but for the copy's name (SourceFile, System:FileName), which is put
+back to in.bin; every copy's name ends in .bin. A shared run is used only when it wrote nothing as an
+error and gave one object for each file.
 """
 import json
 import re
@@ -60,7 +65,8 @@ COPY = "in.bin"
 # -j: the answer as JSON. -G1: each field named with its group ("IPTC:Caption-Abstract").
 # -n: values as stored, not prettied up (an exposure stays 0.008, not "1/125"). -a: keep a field
 # that appears twice. -u: include fields exiftool has no name for. -q: no "1 image files read".
-ARGUMENTS = ["-j", "-G1", "-n", "-a", "-u", "-q", COPY]
+OPTIONS = ["-j", "-G1", "-n", "-a", "-u", "-q"]
+ARGUMENTS = OPTIONS + [COPY]
 
 NEVER = {"System", "Composite", "ExifTool"}   # groups never shown (and File, all but its Comment)
 EXIF = r"(IFD\d|ExifIFD|GPS|InteropIFD|SubIFD\d*|GlobParamIFD):"   # what the metadata check reads
@@ -118,6 +124,50 @@ def _answer(output):
     except ValueError:
         return None
     return answer[0] if isinstance(answer, list) and answer and isinstance(answer[0], dict) else None
+
+
+def _run(target, context, seconds):
+    """exiftool's answer for this file, read along with the files waiting in the scan where they can share a run
+    (Step 46)."""
+    def together(targets):
+        files = tools.copies(targets, COPY)
+        parts = _parts(tools.run("exiftool", OPTIONS + list(files), files, seconds), files)
+        return None if parts is None else [parts[name] for name in files]
+
+    return tools.shared("exiftool", target, context,
+                        lambda one: tools.run("exiftool", ARGUMENTS, {COPY: one.data}, seconds), together)
+
+
+def _parts(result, names):
+    """{name: Result} from one run of exiftool on the files `names`: each one's object of the answer, as a run on
+    that file alone gives it: its SourceFile and FileName are in.bin, and its exit code is 1 only when exiftool
+    couldn't read it. None when the run can't stand for a run on each: it was stopped or couldn't start, wrote
+    anything as an error, or its answer isn't one object for each file."""
+    if (not result.ran or result.timed_out or result.code not in (0, 1)
+            or result.output != result.stdout.decode("utf-8", "replace")):   # anything in its error output
+        return None
+    text = result.output
+    start = text.find("[")
+    if start == -1 or text[:start].strip():
+        return None
+    try:
+        answer, end = json.JSONDecoder().raw_decode(text, start)
+    except ValueError:
+        return None
+    if not isinstance(answer, list) or len(answer) != len(names) or text[end:].strip():
+        return None
+    parts = {}
+    for item in answer:
+        name = item.get("SourceFile") if isinstance(item, dict) else None
+        if not isinstance(name, str) or name not in names or name in parts:
+            return None
+        item = {**item, "SourceFile": COPY}
+        if "System:FileName" in item:
+            item["System:FileName"] = COPY
+        output = json.dumps([item], ensure_ascii=False, indent=2) + "\n"
+        parts[name] = tools.Result("exiftool", ran=True, code=1 if "ExifTool:Error" in item else 0, output=output,
+                                   where=result.where, stdout=output.encode("utf-8"))
+    return parts
 
 
 def field_from_note(finding):
@@ -202,7 +252,7 @@ def _own_advice(target, context, type_key):
 def exiftool(target, context):
     type_key, _ = identify(target.data)
     seconds = tools.seconds_from(context)
-    result = tools.run("exiftool", ARGUMENTS, {COPY: target.data}, seconds)
+    result = _run(target, context, seconds)
     if not result.ran:
         return ([step("exiftool", "skipped: exiftool isn't installed"), tools.skipped("exiftool", "exiftool")]
                 + _own_advice(target, context, type_key))

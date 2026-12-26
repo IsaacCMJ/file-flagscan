@@ -19,6 +19,7 @@ its own, with its own branch and pull request; when one is built, its lines move
 | 38b. Brief scans try steghide's clues | `--brief --steghide` tries the passphrases written in the file (a comment, a metadata field), as the usual scan does |
 | 44. UTF-16 text | What a decoder gives that is UTF-16 text (the hex of a PDF's text, PowerShell's `-EncodedCommand`) is read as text, and a flag written plainly in a UTF-16 text file is found |
 | 45. Binwalk reads files together | The files waiting in one scan share binwalk's runs: on the 210 MB test disk binwalk started 3 times, not 162, and the scan took 111 seconds, not 202 |
+| 46. Exiftool reads files together | The files waiting in one scan share exiftool's runs too: on the test disk exiftool started 4 times, not 200, and the scan took 86 seconds (202 before Step 45) |
 
 ### Step 36: faster disk images
 
@@ -128,6 +129,15 @@ its own, with its own branch and pull request; when one is built, its lines move
   123.3, and the whole scan took 111 seconds instead of 202. Over the samples, most of which hold nothing
   to share with, it started 242 times instead of 279. Every file examined gave the same findings.
 
+### Step 46: exiftool reads files together
+
+- exiftool now shares its runs the same way, and the rule for which files share a run is written once, in
+  the tool adapter, for both programs. Given several files, exiftool answers with one JSON object for each,
+  the same as a run on that file alone gives but for the copy's name, which is put back.
+- In WSL, on the 210 MB test disk: exiftool started 4 times instead of 200 and took 1.1 seconds instead of
+  21.8, and the whole scan took 86 seconds instead of 107 (202 before Step 45). Over the samples: 257 starts
+  instead of 301. Every file examined gave the same findings.
+
 ## Next
 
 The next step is picked from Waiting.
@@ -145,12 +155,12 @@ The next step is picked from Waiting.
   keys and certificates, uuencoded data and encoded Windows scripts, so flagscan could look for those itself
   and skip binwalk on a file that is text all the way through. (Tried on 2026-12-25 and set aside: skipping
   binwalk alone would lose those notes. Since Step 45 such files share binwalk's runs, so it would save less.)
-- **binwalk on files inside files inside files:** a file inside another is only known once that file's checks
-  have run, so a chain (five zips, each inside the next) still starts binwalk once for each. What a file's own
-  checks find before binwalk runs (an archive's members) could join its run, if the engine works out which of
-  them will join the queue.
-- **Many files on one command line:** each file given is a scan of its own, so binwalk starts at least once for
-  each. The small ones could share a run too.
+- **Files inside files inside files:** a file inside another is only known once that file's checks have run,
+  so a chain (five zips, each inside the next) still starts binwalk and exiftool once for each. What a file's
+  own checks find before those run (an archive's members) could join its runs, if the engine works out which
+  of them will join the queue.
+- **Many files on one command line:** each file given is a scan of its own, so binwalk and exiftool start at
+  least once for each. The small ones could share runs too.
 - **Strings:** a faster decoder search for programs with thousands of strings.
 - **Search big texts for the encoded flag prefix:** encode the prefix in every encoding flagscan knows and
   look for those forms directly, instead of decoding everything (base64 gives three forms, by position).
