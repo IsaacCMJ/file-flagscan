@@ -18,6 +18,7 @@ its own, with its own branch and pull request; when one is built, its lines move
 | 43. Faster decoding | Decode takes about a third less time on ordinary text, and finds the same |
 | 38b. Brief scans try steghide's clues | `--brief --steghide` tries the passphrases written in the file (a comment, a metadata field), as the usual scan does |
 | 44. UTF-16 text | What a decoder gives that is UTF-16 text (the hex of a PDF's text, PowerShell's `-EncodedCommand`) is read as text, and a flag written plainly in a UTF-16 text file is found |
+| 45. Binwalk reads files together | The files waiting in one scan share binwalk's runs: on the 210 MB test disk binwalk started 3 times, not 162, and the scan took 111 seconds, not 202 |
 
 ### Step 36: faster disk images
 
@@ -116,6 +117,17 @@ its own, with its own branch and pull request; when one is built, its lines move
 - A brief scan finds the flag in `pdf_author.pdf`'s Author field, so it misses 15 of the samples' flags, not 16.
   Over 60 documentation texts, decode takes as long as before and finds the same.
 
+### Step 45: binwalk reads files together
+
+- binwalk takes about 0.6 seconds to start in WSL and 1.5 from Windows (it loads its modules and their
+  plugins every time), and reads ten small files in one run as fast as one. When it is about to read a file,
+  the files waiting in the same scan that it will read too now share the run, up to 100 files and 16 MB in
+  all. Each gets exactly what a run on it alone prints: given several files, binwalk adds a few lines naming
+  each, and those are taken out. A shared run that goes wrong isn't used; its files run alone, as before.
+- In WSL, on the 210 MB test disk: binwalk started 3 times instead of 162 and took 32.5 seconds instead of
+  123.3, and the whole scan took 111 seconds instead of 202. Over the samples, most of which hold nothing
+  to share with, it started 242 times instead of 279. Every file examined gave the same findings.
+
 ## Next
 
 The next step is picked from Waiting.
@@ -128,11 +140,17 @@ The next step is picked from Waiting.
   the size of a piece of a kind with no end marker (a PDF or RAR piece still runs to the end of the file
   it's in).
 - **binwalk on big files:** about 0.3 s per MB, so a file of about 400 MB or more reaches the 120-second limit.
-- **binwalk on text:** about a second for each file, mostly binwalk starting. On the 210 MB test disk it ran on
-  118 text files and found nothing new; what it noted there was "eCos RTOS string reference" for every
-  "ecos" in a changelog. In text its useful finds are keys and certificates, uuencoded data and encoded
-  Windows scripts, so flagscan could look for those itself and skip binwalk on a file that is text all the way
-  through. (Tried on 2026-12-25 and set aside: skipping binwalk alone would lose those notes.)
+- **binwalk on text:** on the 210 MB test disk binwalk read 118 text files and found nothing new; what it
+  noted there was "eCos RTOS string reference" for every "ecos" in a changelog. In text its useful finds are
+  keys and certificates, uuencoded data and encoded Windows scripts, so flagscan could look for those itself
+  and skip binwalk on a file that is text all the way through. (Tried on 2026-12-25 and set aside: skipping
+  binwalk alone would lose those notes. Since Step 45 such files share binwalk's runs, so it would save less.)
+- **binwalk on files inside files inside files:** a file inside another is only known once that file's checks
+  have run, so a chain (five zips, each inside the next) still starts binwalk once for each. What a file's own
+  checks find before binwalk runs (an archive's members) could join its run, if the engine works out which of
+  them will join the queue.
+- **Many files on one command line:** each file given is a scan of its own, so binwalk starts at least once for
+  each. The small ones could share a run too.
 - **Strings:** a faster decoder search for programs with thousands of strings.
 - **Search big texts for the encoded flag prefix:** encode the prefix in every encoding flagscan knows and
   look for those forms directly, instead of decoding everything (base64 gives three forms, by position).

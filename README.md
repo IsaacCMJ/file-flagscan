@@ -117,7 +117,9 @@ installs it. A check that crashes shows `crashed (see below)` with the error, an
   own thumbnail is saved apart, because an edited photo can keep its old thumbnail.
 - **Archives**: zip, gzip, bzip2, xz and tar, opened in memory, archives inside archives too. A
   password-protected zip is reported, never guessed at.
-- **binwalk**, for the kinds of hidden file flagscan doesn't know itself (file systems and more).
+- **binwalk**, for the kinds of hidden file flagscan doesn't know itself (file systems and more). binwalk
+  takes longer to start than to read a small file, so the files waiting in one scan (a disk image's files,
+  an archive's members) share its runs, up to 100 at a time.
 
 ### Pictures
 
@@ -324,7 +326,8 @@ python -m pip install pillow
 | tshark | network captures | `sudo apt install tshark` |
 
 From Windows the tools cost time. Measured from Windows:
-- exiftool and binwalk together: about 2 seconds a file;
+- exiftool and binwalk together: about 2 seconds a file, less for the files inside a file, which share
+  binwalk's runs;
 - tshark: about 15 seconds a capture;
 - zsteg: 2 to 21 seconds a picture.
 
@@ -381,7 +384,7 @@ python -m unittest discover -s tests
 start with `sample`, so `python flagscan.py sample samples/base64.txt` shows a check at work. The tests make
 their own fresh copy of the samples and check what flagscan says about each one.
 
-The whole suite has 1,074 tests. It takes about 12 minutes on Windows and 8 in WSL, most of it spent in the
+The whole suite has 1,088 tests. It takes about 12 minutes on Windows and 6 in WSL, most of it spent in the
 outside tools. Without Pillow, the 62 tests that need it are skipped.
 
 [UPDATE.md](UPDATE.md) logs every change since v1.0 and lists the ideas waiting to be built.

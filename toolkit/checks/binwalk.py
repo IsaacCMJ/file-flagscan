@@ -44,7 +44,20 @@ of that file, so binwalk would only repeat the same finds. Such pieces (hidden-f
 JPEG's odd segments, binwalk's own cut-outs) say so with "hidden_files" in their skip_checks.
 
 binwalk runs through the tool adapter (toolkit/tools.py), here or inside WSL, on every file in
-every scan (Isaac's choice): about 1.5 seconds each from Windows, 1.1 seconds in WSL.
+every scan (Isaac's choice).
+
+Files read together (Step 45)
+-----------------------------
+Most of each run is binwalk starting: it loads its modules and their plugins every time, about 0.6
+seconds in WSL and 1.5 from Windows, while reading ten small files in one run takes no longer than
+reading one. So when binwalk is about to read a file, the files waiting in the same scan that it will
+read too (the engine's Context.waiting) share the run, up to TOGETHER_MOST files and TOGETHER_BYTES in
+all; each one's part of the answer waits on it (Target.prepared) until its turn comes. Given more than
+one file, binwalk adds a few lines naming each (Scan Time, Target File, MD5 Checksum, Signatures), and
+nothing else changes: it keeps nothing from one file to the next. Those lines are taken out, which
+leaves exactly what a run on that file alone prints. A run that ends badly, writes anything as an
+error, or doesn't give one part for each file isn't used: its files run alone, as before, and aren't
+tried together again. A file bigger than TOGETHER_BYTES runs alone too.
 """
 import os
 import re
@@ -78,11 +91,77 @@ WINDOW = 65536   # enough of a file's first bytes for identify() to name its typ
 # The advice in flagscan.toml that this check carries out: "binwalk <file>", but not "binwalk -e",
 # which saves what it finds to disk (see ALREADY_DONE_BY in advisor.py).
 RUN_IT = re.compile(r":\s*binwalk\s+(?!-e\b)")
+TOGETHER_MOST = 100                 # the most files one run of binwalk reads (Step 45)
+TOGETHER_BYTES = 16 * 1024 * 1024   # and the most bytes in all
+SCAN_TIME = re.compile(rb"^Scan Time:", re.MULTILINE)   # where binwalk starts its part for each of several files
+TARGET_FILE = re.compile(rb"^Target File:[ \t]*(.*?)[ \t]*$", re.MULTILINE)   # the file that part is for
+ALONE = "run alone"   # what waits on a file whose shared run wasn't used: a run of its own
 
 
 def read_table(output):
     """binwalk's table as [(offset, description)], in the order printed."""
     return [(int(offset), description) for offset, description in ROW.findall(COLOURS.sub("", output))]
+
+
+def _answer(target, context, seconds):
+    """binwalk's answer for this file: its part of a run it shared, if one waits on it, or else a run of its own,
+    shared with the files waiting in the scan that binwalk will read too, where they can (Step 45)."""
+    ready = target.prepared.pop("binwalk", None)
+    if isinstance(ready, tools.Result):
+        return ready
+    others = [] if ready == ALONE else _sharing(target, context)
+    if others:
+        files = {"in.bin": target.data}
+        files.update((f"{number}.bin", other.data) for number, other in enumerate(others, 1))
+        parts = _parts(tools.run("binwalk", list(files), files, seconds), files)
+        for number, other in enumerate(others, 1):
+            other.prepared["binwalk"] = parts[f"{number}.bin"] if parts else ALONE
+        if parts:
+            return parts["in.bin"]
+    return tools.run("binwalk", ["in.bin"], {"in.bin": target.data}, seconds)
+
+
+def _sharing(target, context):
+    """The files waiting in the scan that can share this file's run of binwalk, oldest first: those binwalk will
+    read too with no answer waiting on them, while the run holds at most TOGETHER_MOST files and TOGETHER_BYTES in
+    all. Outside a scan, or for a file bigger than that, none."""
+    if context.waiting is None or len(target.data) > TOGETHER_BYTES:
+        return []
+    others, total = [], len(target.data)
+    for other in context.waiting():
+        if len(others) + 1 >= TOGETHER_MOST:
+            break
+        if "hidden_files" in other.skip_checks or "binwalk" in other.prepared or total + len(other.data) > TOGETHER_BYTES:
+            continue   # a piece binwalk leaves alone (see the check), one with an answer waiting, or too big to fit
+        others.append(other)
+        total += len(other.data)
+    return others
+
+
+def _parts(result, names):
+    """{name: Result} from one run of binwalk on the files `names`: each one's part of the answer, as a run on that
+    file alone prints it. None when the run can't stand for a run on each: it didn't end well, wrote anything as an
+    error, or its answer isn't one part for each file."""
+    if (not result.ran or result.timed_out or result.code != 0
+            or result.output != result.stdout.decode("utf-8", "replace")):   # anything in its error output
+        return None
+    answer = result.stdout
+    starts = [match.start() for match in SCAN_TIME.finditer(answer)]
+    if len(starts) != len(names) or answer[:starts[0]].strip():
+        return None
+    parts = {}
+    for start, end in zip(starts, starts[1:] + [len(answer) + 1]):
+        # a part: the lines naming the file, a blank line, then the table as a run on that file alone prints it,
+        # which starts with a line break; the line break before the next part's "Scan Time" is that part's
+        named, gap, table = answer[start:end - 1].partition(b"\n\n")
+        file_name = TARGET_FILE.search(named)
+        name = file_name.group(1).rsplit(b"/", 1)[-1].decode("utf-8", "replace") if file_name else None
+        if not gap or name not in names or name in parts:
+            return None
+        alone = b"\n" + table
+        parts[name] = tools.Result("binwalk", ran=True, code=0, output=alone.decode("utf-8", "replace"),
+                                   where=result.where, stdout=alone)
+    return parts
 
 
 def _kind_at(data, offset):
@@ -154,7 +233,7 @@ def binwalk(target, context):
         return [step("binwalk", "skipped: already done on the file this came from")]
     type_key, _ = identify(target.data)
     seconds = tools.seconds_from(context)
-    result = tools.run("binwalk", ["in.bin"], {"in.bin": target.data}, seconds)
+    result = _answer(target, context, seconds)
     if not result.ran:
         return ([step("binwalk", "skipped: binwalk isn't installed"), tools.skipped("binwalk", "binwalk")]
                 + _own_advice(target, context, type_key))
