@@ -167,7 +167,7 @@ class Footprints:
         names = None
         for footprint, packed in self._unread:
             try:
-                names = names or _Names(self.all)
+                names = names or Names(self.all)
                 mentions = names.mentions(footprint.number, json.loads(zlib.decompress(packed)))
                 footprint.mentions = mentions[:MOST_MENTIONS]
                 footprint.more_mentions |= len(mentions) > MOST_MENTIONS
@@ -295,7 +295,7 @@ def _png_time(data):
             for _, name, body, _ in read_chunks(data)[0] if name == b"tIME" and len(body) == 7]
 
 
-def _written(when):
+def written(when):
     """A time the way the report writes it: "2026-12-01 14:02:00", or "2026-12-01" for a day alone. None for no
     time, and for one no calendar has (the 31st of February, the year 20,000)."""
     if when in NO_TIME:
@@ -310,8 +310,8 @@ def _written(when):
 
 def _shown(times):
     """Times as plain data, each once."""
-    return [{"what": time.what, "when": _written(time.when), "source": time.source, "clock": time.clock}
-            for time in dict.fromkeys(times) if _written(time.when) is not None]
+    return [{"what": time.what, "when": written(time.when), "source": time.source, "clock": time.clock}
+            for time in dict.fromkeys(times) if written(time.when) is not None]
 
 
 # ------------------------------------------------------------------ who mentions whom
@@ -355,7 +355,7 @@ def _texts(data, type_key, said):
     return texts, cut
 
 
-class _Names:
+class Names:
     """The names of every file of a run, to look for in its texts. What has a name is written (a file's number,
     None), or (the number of the zip it is locked in, the locked file's name)."""
 

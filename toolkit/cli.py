@@ -14,6 +14,7 @@ from .demo import demo_findings
 from .engine import SequenceError, choose_tools, profile_limits, profiles, scan
 from .footprint import Footprints
 from .model import Context, Finding, Kind, Target, Time
+from .nearness import points_from
 from .report import TerminalReporter
 
 USAGE = """\
@@ -362,6 +363,7 @@ def main(argv=None):
             known = ", ".join(profiles(context.config)) or "none"
             raise SequenceError(f"the config has no profile called {args.profile} (it has: {known})")
         context = replace(context, config=profile_limits(context.config, args.profile))   # [limits.brief]...
+        points_from(context.config)   # a mistake under [nearness] is told before the scan, not after it (Step 51)
     except (ConfigError, SequenceError) as problem:
         print(f"error: {problem}", file=sys.stderr)
         return 2
@@ -374,9 +376,10 @@ def main(argv=None):
     reporter.start(args.prefix, tools_found, SCAN_LINES.get(args.profile, ""))
     saver = export.Saver(write=args.save)   # without --save it only counts, for the last line
     report = export.JsonReport(args.prefix, args.profile, tools_found) if args.json is not None else None
-    # Step 49: every clue of the run, and every picture steghide couldn't open, for the clue round at the end
-    board = links.Board(context) if links.steghide_runs(context.config, args.profile) else None
-    footprints = Footprints()   # Step 50: the traces each file of the run carries; only the --json report shows them
+    # Step 49: every clue of the run, and every picture steghide couldn't open, for the clue round at the end;
+    # and since Step 51 every locked zip, also in a scan without steghide
+    board = links.Board(context, clues=links.steghide_runs(context.config, args.profile))
+    footprints = Footprints()   # Step 50: the traces each file of the run carries, for nearness and --json
 
     def show(target, findings, saved_as=None, again=False, in_links=False):
         reporter.file(target, findings, again)
@@ -395,30 +398,30 @@ def main(argv=None):
             saved_as, problems = saver.save(examined)
             show(examined, kept + problems, saved_as, in_links=in_links)
             footprints.read(examined, findings)
-            if board is not None:
-                board.add(examined, findings, folder, named)
+            board.add(examined, findings, folder, named)
 
     def clue_round():
         """Step 49: try the clues found anywhere in the run on the pictures steghide couldn't open, in a Links
         section after the last file. A picture that opens is shown again, and its hidden file is scanned and
-        saved as if the picture's own scan had found it; what that holds joins the round."""
-        trying = links.Round(board, context)
+        saved as if the picture's own scan had found it; what that holds joins the round. Then what is still
+        closed is shown again, with the files nearest to it (Step 51)."""
+        trying = links.Round(board, context, footprints)
         heading = trying.heading()
         if heading is None:
-            return   # no picture waits for a clue from elsewhere: the report looks as before
+            return   # nothing to try, and nothing closed that a file stands out for: the report looks as before
         reporter.section(heading)
         footprints.late = True
-        for picture, findings, hidden in trying:
+        for closed, findings, hidden in trying:
             written = {}
-            kept = save_found_files(findings, picture.folder, written)
+            kept = save_found_files(findings, closed.folder, written)
             saver.remember(written)
-            show(picture.target, kept, again=True, in_links=True)
+            show(closed.target, kept, again=True, in_links=True)
             if hidden is not None:
-                footprints.found(hidden, picture.target, "steghide")
-                scan_and_show(hidden, picture.folder, picture.named, in_links=True)
+                footprints.found(hidden, closed.target, "steghide")
+                scan_and_show(hidden, closed.folder, closed.named, in_links=True)
                 footprints.close()   # before the round goes on to the next clue
         if report is not None:
-            report.links = trying.links
+            report.links, report.closed = trying.links, trying.closed
         if trying.closing():
             reporter.section(*trying.closing())
 
@@ -442,8 +445,7 @@ def main(argv=None):
         footprints.given(target, "typed")
         scan_and_show(target, "", "text")
     footprints.close()   # before any clue is tried, so none can say what opened a picture
-    if board is not None:
-        clue_round()
+    clue_round()
     more = saver.lines() + ([BRIEF_END] if args.profile == "brief" else [])
     if report is not None:
         try:

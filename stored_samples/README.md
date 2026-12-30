@@ -5,7 +5,8 @@ so in section 5: samples that need an outside tool to create are made once and s
 
 The steghide samples (Step 26) need steghide itself: how it hides a file (in places picked by the
 passphrase, compressed and encrypted) exists only inside steghide. `make_samples.py` lists them with
-their expected answers like every other sample and copies them into `samples/`.
+their expected answers like every other sample and copies them into `samples/`; `steghide_milk.jpg` and
+`steghide_pier.jpg` go into `samples/nearness.zip` (Step 51), as its `cat.jpg` and `photo.jpg`.
 
 To make them again (needs Pillow, and steghide on this system or in WSL):
 

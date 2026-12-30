@@ -387,7 +387,7 @@ class Mentions(unittest.TestCase):
         run_ = Footprints()
         for name in names:
             run_.given(Target(name, b"", own_name=name))
-        found = footprint._Names(run_.all).mentions(0, [(where, text, short)])
+        found = footprint.Names(run_.all).mentions(0, [(where, text, short)])
         return [("" if one["whole"] else "~") + one["name"] for one in found]
 
     def test_where_a_name_starts_and_ends(self):
@@ -439,7 +439,7 @@ class Mentions(unittest.TestCase):
         for name in ("a/hint.txt", "b/hint.txt", "photo.jpg"):
             run_.given(Target(name, b"", own_name=name))
         run_.all[2].locked = ("hint.txt",)
-        found, = footprint._Names(run_.all).mentions(1, [("its text", "see hint.txt", True)])
+        found, = footprint.Names(run_.all).mentions(1, [("its text", "see hint.txt", True)])
         self.assertEqual((found["files"], found["locked_in"]), ([2], [3]), "not itself: a/hint.txt is number 1")
 
 
@@ -546,7 +546,7 @@ class BeforeTheAnswer(Folder):
 class OddFiles(Folder):
     def test_a_crash_is_kept_in_the_footprint_and_the_run_goes_on(self):
         path = self.put("hint.txt", b"see photo.jpg\n")
-        for broken in ("_made_by", "_texts", "_Names", "_plain"):
+        for broken in ("_made_by", "_texts", "Names", "_plain"):
             with self.subTest(broken), mock.patch.object(footprint, broken, side_effect=KeyError("oh no")):
                 found, = self.footprints(path)
                 self.assertEqual(found["problem"], "KeyError: 'oh no'")

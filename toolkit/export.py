@@ -174,7 +174,8 @@ class JsonReport:
         self.head = {"prefix": prefix, "profile": profile, "tools": tools_line}
         self.files, self.flags = [], []
         self.links = []   # what the clue round opened (Step 49): for each, the picture, the passphrase, where
-                          # the clue came from and the hidden file
+                          # the clue came from, the hidden file, and the points it had and why (Step 51)
+        self.closed = []  # what stayed closed and has files that stand out as near: those, with their points (Step 51)
 
     def add(self, target, findings, saved_as=None, in_links=False):
         """One block: the file's facts, its steps, what it lists and its next actions. `in_links` for a block of
@@ -208,7 +209,8 @@ class JsonReport:
         """Write the report to `wanted`, or a numbered name beside it when that is taken. Returns the path."""
         path = free_name(wanted)
         document = {**self.head, "files_scanned": files_scanned, "summary": summary,
-                    "flags": self.flags, "files": self.files, "links": self.links, "footprints": []}
+                    "flags": self.flags, "files": self.files, "links": self.links, "closed": self.closed,
+                    "footprints": []}
         text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
         if footprints:   # a line each, so they can be read down the page, or taken out one by one
             lines = ",\n".join("    " + json.dumps(footprint, ensure_ascii=False) for footprint in footprints)

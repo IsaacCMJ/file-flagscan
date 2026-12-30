@@ -25,6 +25,7 @@ its own, with its own branch and pull request; when one is built, its lines move
 | 49. Clues from every file | A passphrase written in one file (a `hint.txt`, a comment, a PNG text chunk) is tried, at the end of the run, on the pictures steghide couldn't open, and the report shows it in a Links section |
 | 50. Footprints | `--json` gives every file of a run a footprint: a small record of where it was found, its name, its times, what made it, and which other files its text names. The groundwork for saying which files help each other |
 | 49b. Fewer clue tries in the tests | The tests that scan every sample together make 5 tries in the clue round, not 100 or 500: a full test run starts steghide 146 times instead of 656 |
+| 51. Nearness scoring | The clues of the other files are tried best bet first: signs that a file helps to open another (it names it, their names match, they share a folder) are worth points. The report says what spoke for a clue, and which files are nearest to a picture or a locked zip that stays closed |
 
 ### Step 36: faster disk images
 
@@ -225,6 +226,38 @@ its own, with its own branch and pull request; when one is built, its lines move
   now make 5 tries, enough for the round to run, and a full test run starts steghide 146 times: about 4 minutes
   less on Windows.
 
+### Step 51: nearness scoring
+
+- The clue round judged each clue alone: a word after `password` went before any other, whatever file it came
+  from. So 30 values in a settings file, read first, used up both pictures' 20 tries, and the hint beside each
+  picture never got one. Now a clue and a picture are judged together, by how near their files are, near meaning
+  that the one helps to open the other. Each sign of that is worth points: the clue's line names the picture
+  (6), its file came out of a picture that opened (5), the two names share a word few others have (3), the files
+  are in the same folder (3). Naming another file (-3) and offering more than 5 clues (-4) take points off. In
+  the new sample, `nearness.zip`, both pictures open with the first clue tried on them; before, neither did.
+- There is one list of every clue and every picture, and the pair with the most points always goes next (Isaac's
+  choice). This is the weighted search that Step 49 did without, as there was no weighting system yet, and it
+  replaces the depth-first one: coming out of a picture is now a sign, not a rule. A clue's own kind is worth
+  points like any other sign. When points are equal, the kind decides, then what was found first.
+- The points are set by hand and are in `flagscan.toml`, under `[nearness]`. They only decide the order: no clue
+  is left out for having few, and the limits are the same. A run that never reached a limit opens what it did.
+- A hint that says what its password is for gives a clue now: "the password for cat.jpg is milk", "password
+  (cat.jpg): milk". Between the label and the value there may be up to 40 characters that start with "for", "of"
+  or "to", or stand in brackets.
+- The report says what spoke for a clue that opened a picture: `a clue from photo_hint.txt, after "password"
+  (names match, same folder)`. A picture or a locked zip that stays closed gets a line with the files nearest to
+  it, unless more than 3 are equally near: where to look yourself, as flagscan can't try a password on a zip, and
+  a long hint isn't tried whole. `--json` has the points of both, sign by sign (`links` and `closed`).
+- Tried on 19 kinds of made-up challenge, 12 to 40 random ones of each, with a stand-in for steghide: every
+  picture that could be opened was opened in all 19, and in 10 with Step 49's order. They were made up to find
+  the design's mistakes, so they don't say how often it helps on real ones.
+- In one run over all 179 samples, 3 of the 28 pictures that steghide couldn't open at first were opened
+  within the 100 tries: both in `nearness.zip`, and `steghide_passphrase.jpg`, with a clue from another
+  picture's comment. 3 others got a line with their nearest file: 1 is right, and 2 only share a common word
+  with it ("in", "after"), as the samples have nothing to do with each other.
+- Working out the points takes 0.03 seconds for 100 texts and 50 pictures, and about 7 seconds for 5,000 texts
+  and 300 pictures (on Windows). Only the clues are kept until the round, not the files they came from.
+
 ## Next
 
 The next step is picked from Waiting.
@@ -333,8 +366,8 @@ The next step is picked from Waiting.
 
 **Linking files together (the long-term goal):** what one file reveals (a password, a key, a hint) is tried
 on the others. Step 49 does it for steghide: every file's clues are tried on the pictures it couldn't open.
-Still waiting: the same clues as zip passwords, and a decoded message that mentions a password pointed out
-for the other files.
+Step 51 tries the likeliest first. Still waiting: the same clues as zip passwords, a decoded message that
+mentions a password pointed out for the other files, and points learned from real tries instead of set by hand.
 
 ### Output and comfort
 

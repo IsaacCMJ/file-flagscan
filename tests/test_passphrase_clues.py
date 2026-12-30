@@ -128,6 +128,28 @@ class Labelled(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(values(run_on([note(f"comment: {text}")]))[0], value)
 
+    def test_a_label_that_says_what_it_is_for(self):
+        # since Step 51 (Isaac's choice): up to 40 characters that start with for, of or to, or stand in brackets
+        for text in ("The password for cat.jpg is milk", "password for cat.jpg: milk", "The password of the photo is milk",
+                     "The password to open the zip is milk.", "Password (photo.jpg): milk", "KEY FOR THE SECOND PICTURE = milk",
+                     "the passphrase for the zip, by the way, is not here, but the password is milk"):
+            with self.subTest(text=text):
+                self.assertEqual(values(run_on([note(f"comment: {text}")]))[0], "milk")
+
+    def test_and_it_doesnt_hide_the_plain_label_after_it(self):
+        for text in ("Key to the picture: the password is milk", "The secret of the photo: password = milk",
+                     "Password for the zip: none. Key: milk", "The key to it all is that the password is milk"):
+            with self.subTest(text=text):
+                self.assertIn("milk", values(run_on([note(f"comment: {text}")])))
+        self.assertEqual(values(run_on([note("comment: Password for cat.jpg: milk; pass: bone; key: fish and chips")])),
+                         ["milk", "bone"], "the first plain label ends it, as before")
+
+    def test_other_words_after_a_label_still_give_nothing(self):
+        for text in ("password hint: milk and more of it", "the key players are milk, bread and a lot of butter",
+                     "pass " + "to the left " * 4 + "is milk", "password for\nis: this one is not a value of anything"):
+            with self.subTest(text=text):
+                self.assertNotIn("milk", values(run_on([note(f"comment: {text}")])))
+
     def test_the_label_value_is_tried_before_the_whole_text(self):
         # the labelled value ranks first; the whole line is still offered, after it
         self.assertEqual(values(run_on([note("comment: the key is alpha")])), ["alpha", "the key is alpha"])

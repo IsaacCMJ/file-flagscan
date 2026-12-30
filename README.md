@@ -72,7 +72,7 @@ tools: steghide, zsteg, pngcheck, exiftool, binwalk, mmls, fls, icat, tshark (WS
 
    Limits on depth (10 levels) and on how many things one file's scan examines (200) keep a scan from running forever.
 4. **Clues from every file.** Once the last file has been read, the passphrases written anywhere in the run
-   are tried on the pictures steghide couldn't open (see [Linking files](#linking-files)).
+   are tried on the pictures steghide couldn't open, the likeliest first (see [Linking files](#linking-files)).
 5. **The report** gives each file's flags, warnings, notes and new data, then the next actions for it, and
    ends with a count.
 
@@ -169,16 +169,38 @@ picture, a note in the same zip. Once the last file has been read, flagscan trie
 the run on each picture steghide read but couldn't open:
 - **The clues:** the ones steghide tries in a picture (a comment, a metadata field, a decoded line), a PNG's
   text chunk, a zip's comment, and in a text file every value after `password`, `passphrase`, `pass`, `key`
-  or `secret`, and the whole text when it holds 40 characters or fewer. Each is tried exactly as written:
-  nothing is guessed.
-- **The order:** a depth-first search. The clues from the files you gave come first, best first — labelled
-  values, then places a person writes, then the rest — each tried on every picture before the next. When a
-  picture opens, the clues in what came out are tried next, before the search goes back, so a chain of files
-  (a hint, a picture, a password inside it, a second picture) is followed to its end first.
+  or `secret`, and the whole text when it holds 40 characters or fewer. The label may say what it is for:
+  "the password for cat.jpg is milk" gives `milk`. Each is tried exactly as written: nothing is guessed.
+- **The order:** by how near the clue's file is to the picture, near meaning that the one helps to open the
+  other. Each sign of that is worth points (the table below), and the clue and picture with the most points
+  always go next. So a password on a line that names `cat.jpg` is tried on `cat.jpg` first. Coming out of a
+  picture is worth points too, so a chain of files (a hint, a picture, a password inside it, a second picture)
+  is followed at once, unless something better is waiting.
 - **How many:** up to 20 more clues a picture and 100 tries in a run (50 and 500 with `--detailed`). No
   passphrase is tried twice on a picture.
 - **What comes out** is saved beside the file it came from and scanned like any file found inside. Its clues
-  join the search, and so does a picture in it, which also gets the clues tried before it was found.
+  join the list, and so does a picture in it, which also gets the clues tried before it was found.
+- **What stays closed:** flagscan can't try a password on a zip, and a long hint isn't tried whole. So each
+  picture, and each zip with files locked inside it, that is still closed at the end gets a line with the files
+  nearest to it, for you to read: `Nearest files: hint.txt (names it, same folder)`. The line is left out when
+  more than 3 files are equally near.
+
+| Sign that a file helps to open another | Points |
+|---|---|
+| The clue stands after a label (`password`, `key`...) | 4 |
+| The clue is in a place a person writes (a comment, a title), or is a short file's whole text | 2 |
+| The clue's line names the closed file, or its file's text does when the line names no file | 6 |
+| Its file came out of a picture that opened | 5 |
+| Its file's text says the closed file's name without the ending: "the cat one" | 3 |
+| The two names share a word or a number that few others have: `cat.jpg` and `cat_note.txt` | 3 |
+| They are in the same folder, or the same zip | 3 |
+| One is a folder further | 1 |
+| They were changed within 5 minutes of each other, and few other files were | 1 |
+| It names another file of the run instead | -3 |
+| Its file offers more than 5 clues, as a settings file does | -4 |
+
+The points are set by hand (in `flagscan.toml`, under `[nearness]`), not measured, so they aren't a chance in
+percent. They only decide what goes first: no clue is left out for having few.
 
 The order the files are given in doesn't matter. The report shows all this in a Links section after the last
 file (see [Reading the report](#reading-the-report)).
@@ -307,8 +329,9 @@ tools: off for this scan (--no-tools)
 
 When a picture steghide couldn't open waits for a clue from another file (see [Linking files](#linking-files)),
 a Links section comes after the last file: a line saying what it will try, a block for each picture it
-tried, and each hidden file's own block after its picture. The blocks above it stay as they were. Here is
-the end of `python flagscan.py sample samples/steghide_hint.txt samples/steghide_passphrase.jpg`:
+tried, and each hidden file's own block after its picture. The blocks above it stay as they were. The words in
+brackets after a clue say what spoke for its file. Here is the end of
+`python flagscan.py sample samples/steghide_hint.txt samples/steghide_passphrase.jpg`:
 
 ```text
 Links: 2 clues from the other files to try on 1 picture
@@ -316,7 +339,7 @@ Links: 2 clues from the other files to try on 1 picture
 [samples/steghide_passphrase.jpg] 4,105 bytes
   Steghide, with clues from the other files: a hidden file came out with "old pier" (see below)
 
-  [!] steghide: a hidden file "flag.txt" (34 bytes) came out with "old pier", a clue from samples/steghide_hint.txt, after "password"
+  [!] steghide: a hidden file "flag.txt" (34 bytes) came out with "old pier", a clue from samples/steghide_hint.txt, after "password" (names match, same folder)
   [~] the hidden file: steghide_passphrase.steghide.flag.txt
   [*] saved: samples/steghide_passphrase.steghide.flag.txt
 
@@ -335,13 +358,23 @@ Links: 2 clues from the other files to try on 1 picture
 2 files scanned, 1 flag
 ```
 
+A picture or a locked zip that stays closed is shown there as well, when a file stands out as near to it. Here a
+long letter names a zip that needs a password:
+
+```text
+Links: the files nearest to 1 locked zip
+
+[vault.zip] 214 bytes
+  [*] Nearest files: letter.txt (names it, same folder)
+```
+
 ### Footprints in the JSON report
 
 `--json` also gives every file of a run a footprint: a small record of the traces it carries, written the same
-way for each. Footprints are the groundwork for a later step, which will compare them to say how likely one file
-is to help open or solve another. Nothing uses them yet, and the screen doesn't show them. Here is the one for
-`hint.txt` from `python flagscan.py sample samples/footprints.zip --json footprints.json`, spread over more
-lines than the report uses:
+way for each. The clue round compares them to say how near two files are (see [Linking files](#linking-files));
+the screen doesn't show them. Here is the one for `hint.txt` from
+`python flagscan.py sample samples/footprints.zip --json footprints.json`, spread over more lines than the
+report uses:
 
 ```json
 {"number": 2, "name": "hint.txt",
@@ -369,6 +402,10 @@ It was found in file 1 (the zip), which says it was last changed at 14:02, and i
 A time is kept as it was written, and `clock` says which clock that is: `UTC`, a time zone (`+08:00`), or
 `local`, the time of day wherever it was written. A zip keeps local time and often UTC too; then both are there.
 A footprint never says what opened a picture, and it leaves out where a photo was taken.
+
+What the clue round did with them is in two other lists. `links` has each picture that a clue opened, with the
+clue, the file it came from, and its points, sign by sign. `closed` has each picture and locked zip that stayed
+closed and got a line, with the files nearest to it and their points.
 
 ### What a scan saves
 
@@ -462,6 +499,8 @@ explains each setting beside it.
   - how many files from a disk image or a capture are scanned;
   - how many clues steghide tries: 20 a picture (`clues`), and 100 from the other files in a run (`clue_tries`).
 - **`[limits.brief]` and `[limits.full]`**: a profile's own limits, put on top of `[limits]` for its scans.
+- **`[nearness]`**: how many points each sign is worth that one file helps to open another (see
+  [Linking files](#linking-files)). Changing them changes the order in which clues are tried.
 - **`[next_actions]`**: the advice for each file type, where `{file}` stands for the file's name.
 
 ## Samples and tests
@@ -475,7 +514,7 @@ python -m unittest discover -s tests
 start with `sample`, so `python flagscan.py sample samples/base64.txt` shows a check at work. The tests make
 their own fresh copy of the samples and check what flagscan says about each one.
 
-The whole suite has 1,203 tests. It takes about 18 minutes on Windows and 6 in WSL, most of it spent in the
+The whole suite has 1,268 tests. It takes about 15 minutes on Windows and 6 in WSL, most of it spent in the
 outside tools. Without Pillow, the 62 tests that need it are skipped.
 
 [UPDATE.md](UPDATE.md) logs every change since v1.0 and lists the ideas waiting to be built.

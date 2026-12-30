@@ -13,6 +13,7 @@ All sample flags use the prefix "sample".
 import base64
 import bz2
 import gzip
+import hashlib
 import io
 import ipaddress
 import lzma
@@ -1048,6 +1049,8 @@ STORED_DIR = Path(__file__).resolve().parent / "stored_samples"
 STEGHIDE_SAMPLES = [   # (file name, passphrase, the hidden file's name, what it holds)
     ("steghide_empty.jpg", "", "note.txt", b"The flag is sample{no_passphrase_at_all}\n"),
     ("steghide_passphrase.jpg", "old pier", "flag.txt", b"sample{typed_on_the_command_line}\n"),
+    ("steghide_milk.jpg", "milk", "flag.txt", b"sample{the_cat_drank_it}\n"),       # these two are the pictures in
+    ("steghide_pier.jpg", "old pier", "flag.txt", b"sample{under_the_old_pier}\n"),   # nearness.zip (Step 51)
     ("steghide_bitmap.bmp", "", "note.txt", b"The flag is sample{steghide_in_a_bmp}\n"),
     ("steghide_sound.wav", "", "note.txt", b"The flag is sample{steghide_in_a_wav}\n"),
 ]
@@ -1152,6 +1155,27 @@ SAMPLES += [
     Sample("steghide_hint.txt", b"Remember: the password is old pier\n", "text", [],
            "the passphrase of steghide_passphrase.jpg in a file of its own: scanned in the same run, the "
            "clue round at the end opens the picture"),
+]
+
+
+# Step 51: nearness. Two pictures, each with a hint that says in its own way which picture it is for: one names it,
+# the other has a name like the picture's. A settings file is read before them, with more labelled values than a
+# picture gets tries, so by the clues alone (as in Step 49) both stay closed. By the signs that a file helps with a
+# picture, each opens with the first clue tried on it:
+#     python flagscan.py sample samples/nearness.zip
+def settings_file(count):
+    """Labelled values that open nothing: "key = 356a192b7"."""
+    return "".join(f"{('key', 'secret', 'password')[number % 3]} = {hashlib.sha1(str(number).encode()).hexdigest()[:9]}\n"
+                   for number in range(count)).encode()
+
+
+SAMPLES += [
+    Sample("nearness.zip", zip_bytes({"app.conf": settings_file(30), "cat.jpg": stored("steghide_milk.jpg"),
+                                      "notes/readme.txt": b"cat.jpg, password: milk\n",
+                                      "photo.jpg": stored("steghide_pier.jpg"),
+                                      "photo_hint.txt": b"Remember: the password is old pier\n"}, zipfile.ZIP_DEFLATED),
+           "ZIP archive", [], "two steghide pictures, a hint for each, and a settings file full of wrong passwords: the clue "
+           "round tries the right hint on each picture first"),
 ]
 
 
