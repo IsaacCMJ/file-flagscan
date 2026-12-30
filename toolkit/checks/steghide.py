@@ -29,6 +29,7 @@ steghide would write there. The stored name is still shown, as it can be a clue.
 """
 import os
 import re
+from dataclasses import replace
 
 from .. import tools
 from ..filetype import identify
@@ -90,7 +91,11 @@ def _safe_name(stored):
     return name[:100] or "hidden"
 
 
-def _found(target, picture, passphrase, source, data, seconds):
+def opened(target, passphrase, source, data, seconds):
+    """What a passphrase that worked gives: a warning saying what came out with it (and, for a clue, where
+    the clue came from), then the hidden file as new data, to be scanned and saved beside the picture. The
+    check puts its step line before these; the clue round (Step 49) its own."""
+    picture = _picture(target)
     info = tools.run("steghide", ["info", picture, "-p", passphrase], {picture: target.data}, seconds)
     match = STORED_NAME.search(info.output) if info.code == 0 else None
     stored = match.group(1) if match else ""   # steghide can be told not to store a name (-N)
@@ -100,16 +105,33 @@ def _found(target, picture, passphrase, source, data, seconds):
     size = f"{len(data):,} byte{'s' if len(data) != 1 else ''}"
     which = f'passphrase "{passphrase}"' if passphrase else "empty passphrase"
     from_clue = f", a clue from {source}" if source else ""   # only clues name where they came from
-    return [step("steghide", f"a hidden file came out with {_said(passphrase)} (see below)"),
-            Finding(Kind.WARNING, f"steghide: {what} ({size}) came out with {_said(passphrase)}{from_clue}",
+    return [Finding(Kind.WARNING, f"steghide: {what} ({size}) came out with {_said(passphrase)}{from_clue}",
                     check="steghide"),
             Finding(Kind.DATA, f"the hidden file: {new_name}", check="steghide", save_as=new_name,
                     data=Target(name=new_name, data=data, origin=f"{target.name}, steghide ({which})"))]
 
 
+NOTHING_OUT = "nothing came out with"   # how the check's step line starts when every passphrase was wrong
+
+
+def gave_nothing(findings):
+    """True when the steghide check read this file and nothing came out with any passphrase it tried (a
+    wrong passphrase every time, or nothing hidden): the pictures the clue round tries again (Step 49).
+    Not when steghide is missing, was stopped, or couldn't read the file."""
+    return any(finding.kind is Kind.STEP and finding.check == "steghide"
+               and finding.message.partition(": ")[2].startswith(NOTHING_OUT) for finding in findings)
+
+
+def tried_on(target, findings, context):
+    """The passphrases the steghide check tried on this target, worked out from its findings the way the
+    check chose them: the empty one, the ones typed with --passphrase, then this file's own clues."""
+    told = replace(context, found=tuple((target, finding) for finding in findings))
+    return [passphrase for passphrase, _ in _passphrases(told, target)]
+
+
 def _nothing(target, context, tried):
     if len(tried) == 1:
-        outcome = "nothing came out with an empty passphrase"
+        outcome = f"{NOTHING_OUT} an empty passphrase"
     else:
         # the empty and typed ones are listed; the clues are counted, as there can be up to 20 of them
         named = [passphrase for passphrase, source in tried if source is None]
@@ -117,7 +139,7 @@ def _nothing(target, context, tried):
         listed = ", ".join(f'"{passphrase}"' if passphrase else "empty" for passphrase in named)
         if clues:
             listed += f", {len(clues)} clue{'s' if len(clues) != 1 else ''} from the file"
-        outcome = f"nothing came out with {len(tried)} passphrases ({listed})"
+        outcome = f"{NOTHING_OUT} {len(tried)} passphrases ({listed})"
     another = "another" if len(tried) > 1 else "a"
     if target.depth == 0:
         how = f"python flagscan.py {context.prefix} {target.name} --passphrase <passphrase>"
@@ -135,31 +157,66 @@ def _complaint(output, picture, target):
     return _shown(said)
 
 
+def _picture(target):
+    """The name the picture is given in steghide's folder: steghide goes by the bytes, not the name, but its
+    messages name the file."""
+    return f"in.{identify(target.data)[0]}"
+
+
+def complaint(output, target):
+    """steghide's own words for why it couldn't read this picture (_complaint), for the check and the clue round."""
+    return _complaint(output, _picture(target), target)
+
+
+# What one try of a passphrase can come to (attempt)
+OPENED, WRONG, UNREADABLE, STOPPED, MISSING, BROKEN = ("opened", "wrong", "unreadable", "stopped", "missing",
+                                                       "couldn't start")
+
+
+def attempt(target, passphrase, seconds):
+    """Try one passphrase on the picture. Returns (what it came to, steghide's Result): OPENED, WRONG (a
+    wrong passphrase, or nothing hidden: steghide can't tell them apart), UNREADABLE (steghide can't read
+    this file at all), STOPPED (past the time limit), MISSING (not installed) or BROKEN (it couldn't be
+    started). Used by the check and by the clue round (Step 49)."""
+    picture = _picture(target)
+    result = tools.run("steghide", ["extract", "-sf", picture, "-p", passphrase, "-xf", OUT, "-f"],
+                       {picture: target.data}, seconds)
+    if not result.ran:
+        return MISSING, result
+    if result.timed_out:
+        return STOPPED, result
+    if result.code is None:   # it couldn't be started at all
+        return BROKEN, result
+    if result.code == 0 and OUT in result.files:
+        return OPENED, result
+    if NOTHING not in result.output:   # not a wrong passphrase: steghide can't read this file at all
+        return UNREADABLE, result
+    return WRONG, result
+
+
 @check("steghide", about="Files hidden with steghide, tried with an empty passphrase, any typed with "
        "--passphrase, and clues found in the file", types=("jpg", "bmp", "wav"), needs=("steghide",),
        uses=("passphrase_clues",))
 def steghide(target, context):
-    type_key, _ = identify(target.data)
-    picture = f"in.{type_key}"   # steghide goes by the bytes, not the name, but its messages name the file
     seconds = tools.seconds_from(context)
     tried = []
     for passphrase, source in _passphrases(context, target):
-        result = tools.run("steghide", ["extract", "-sf", picture, "-p", passphrase, "-xf", OUT, "-f"],
-                           {picture: target.data}, seconds)
-        if not result.ran:
+        came_to, result = attempt(target, passphrase, seconds)
+        if came_to == MISSING:
             return [step("steghide", "skipped: steghide isn't installed"), tools.skipped("steghide", "steghide"),
                     Finding(Kind.NEXT, TRY_IT_YOURSELF.replace("{file}", target.name), check="steghide")]
-        if result.timed_out:
+        if came_to == STOPPED:
             return [step("steghide", f"stopped after {seconds} seconds (see below)"),
                     tools.stopped("steghide", "steghide", seconds)]
-        if result.code is None:   # it couldn't be started at all
+        if came_to == BROKEN:
             return [step("steghide", "skipped: steghide couldn't be started (see below)"),
                     Finding(Kind.WARNING, f"steghide couldn't be started: {result.output}", check="steghide")]
         tried.append((passphrase, source))
-        if result.code == 0 and OUT in result.files:
-            return _found(target, picture, passphrase, source, result.files[OUT], seconds)
-        if NOTHING not in result.output:   # not a wrong passphrase: steghide can't read this file at all
+        if came_to == OPENED:
+            return [step("steghide", f"a hidden file came out with {_said(passphrase)} (see below)"),
+                    *opened(target, passphrase, source, result.files[OUT], seconds)]
+        if came_to == UNREADABLE:
             return [step("steghide", "skipped: steghide couldn't read the file (see below)"),
-                    Finding(Kind.NOTE, f"steghide couldn't read the file: {_complaint(result.output, picture, target)}",
+                    Finding(Kind.NOTE, f"steghide couldn't read the file: {complaint(result.output, target)}",
                             check="steghide")]
     return _nothing(target, context, tried)

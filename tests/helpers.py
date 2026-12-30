@@ -110,14 +110,21 @@ def run(*args, keyboard=None):
     return code, out.getvalue(), err.getvalue()
 
 
-def blocks(output):
+LINKS = "Links: "   # how the lines of the Links section start (Step 49)
+
+
+def blocks(output, links=False):
     """Split a report into {file name: that file's block of text}.
 
     A block starts at a line that begins with "[" (the file's name) and takes in every indented
     line and blank line after it. The next unindented line (another block, or the summary) ends it.
+    The Links section (Step 49: the clue round, after the last file) is left out, as it shows a picture
+    a second time; with `links`, only its blocks are given.
     """
+    every = output.splitlines()
+    start = next((number for number, line in enumerate(every) if line.startswith(LINKS)), len(every))
     result, name, lines = {}, None, []
-    for line in output.splitlines() + ["end"]:
+    for line in (every[start:] if links else every[:start]) + ["end"]:
         if name is not None and (not line or line.startswith(" ")):
             lines.append(line)
             continue

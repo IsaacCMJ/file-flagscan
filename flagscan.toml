@@ -53,7 +53,9 @@ capture_streams = 50   # the most conversations from one network capture that ar
                        # order they started; encrypted ones (TLS, SSH) are listed, never followed (Step 29)
 capture_files = 50     # the most files sent in one network capture (over HTTP, FTP, TFTP, SMB, email) that are scanned
 strings = 500    # the most strings from one binary file that are run through the decoders (each takes 3 to 15 ms)
-clues = 20       # the most passphrase clues (short texts found in a picture) steghide tries, best-looking first
+clues = 20       # the most passphrase clues (short texts found in a picture) steghide tries, best-looking first;
+                 # and the most more a picture gets at the end of the run, from the other files (Step 49)
+clue_tries = 100   # the most tries of those clues from the other files in one run, over all the pictures
 
 # A profile can have limits of its own, put on top of the ones above for its scans (Step 38).
 # The brief scan's: fewer files followed, fewer strings and pieces of text decoded.
@@ -78,6 +80,7 @@ disk_files = 1000
 capture_streams = 200
 capture_files = 200
 clues = 50
+clue_tries = 500
 tool_seconds = 600
 
 # What you could do next, for each file type the tool recognises.

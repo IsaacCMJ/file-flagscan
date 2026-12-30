@@ -6,7 +6,7 @@ import re
 import sys
 from dataclasses import replace
 
-from . import asking, convert, encode, export, tools
+from . import asking, convert, encode, export, links, tools
 from .advisor import RULES
 from .checks import load_checks
 from .config import ConfigError, load_config
@@ -373,22 +373,48 @@ def main(argv=None):
     reporter.start(args.prefix, tools_found, SCAN_LINES.get(args.profile, ""))
     saver = export.Saver(write=args.save)   # without --save it only counts, for the last line
     report = export.JsonReport(args.prefix, args.profile, tools_found) if args.json is not None else None
+    # Step 49: every clue of the run, and every picture steghide couldn't open, for the clue round at the end
+    board = links.Board(context) if links.steghide_runs(context.config, args.profile) else None
 
-    def show(target, findings, saved_as=None):
-        reporter.file(target, findings)
+    def show(target, findings, saved_as=None, again=False, in_links=False):
+        reporter.file(target, findings, again)
         if report is not None:
-            report.add(target, findings, saved_as)
+            report.add(target, findings, saved_as, in_links)
 
-    def scan_and_show(target, folder, named):
+    def scan_and_show(target, folder, named, in_links=False):
         """Scan a file given (or the text typed), saving what the checks save beside it in `folder`;
-        --save's folder is named after `named` (chall.zip: chall_extracted; the text typed: text_extracted)."""
-        saver.start(named)
+        --save's folder is named after `named` (chall.zip: chall_extracted; the text typed: text_extracted).
+        `in_links`: a hidden file the clue round got out, whose blocks are in the Links section (Step 49)."""
+        saver.start(named, again=in_links)
         for examined, findings in scan(target, context, checks, args.profile, progress=reporter):
             written = {}
             kept = save_found_files(findings, folder, written)
             saver.remember(written)
             saved_as, problems = saver.save(examined)
-            show(examined, kept + problems, saved_as)
+            show(examined, kept + problems, saved_as, in_links=in_links)
+            if board is not None:
+                board.add(examined, findings, folder, named)
+
+    def clue_round():
+        """Step 49: try the clues found anywhere in the run on the pictures steghide couldn't open, in a Links
+        section after the last file. A picture that opens is shown again, and its hidden file is scanned and
+        saved as if the picture's own scan had found it; what that holds joins the round."""
+        trying = links.Round(board, context)
+        heading = trying.heading()
+        if heading is None:
+            return   # no picture waits for a clue from elsewhere: the report looks as before
+        reporter.section(heading)
+        for picture, findings, hidden in trying:
+            written = {}
+            kept = save_found_files(findings, picture.folder, written)
+            saver.remember(written)
+            show(picture.target, kept, again=True, in_links=True)
+            if hidden is not None:
+                scan_and_show(hidden, picture.folder, picture.named, in_links=True)
+        if report is not None:
+            report.links = trying.links
+        if trying.closing():
+            reporter.section(*trying.closing())
 
     for path in args.files:
         try:
@@ -403,6 +429,8 @@ def main(argv=None):
         scan_and_show(target, os.path.dirname(path), path)
     if args.text is not None:
         scan_and_show(Target(name=TYPED, data=args.text.encode("utf-8")), "", "text")
+    if board is not None:
+        clue_round()
     more = saver.lines() + ([BRIEF_END] if args.profile == "brief" else [])
     if report is not None:
         try:

@@ -6,7 +6,8 @@ the checks you would otherwise start with by hand:
 - readable strings and the common encodings;
 - files hidden inside files;
 - picture tricks and metadata;
-- archives, disk images and network captures.
+- archives, disk images and network captures;
+- a passphrase written in one file, tried on the pictures of the others.
 
 It shows every step as it goes, every flag it finds, and what to try next.
 
@@ -70,7 +71,9 @@ tools: steghide, zsteg, pngcheck, exiftool, binwalk, mmls, fls, icat, tshark (WS
    - the files sent in a network capture.
 
    Limits on depth (10 levels) and on how many things one file's scan examines (200) keep a scan from running forever.
-4. **The report** gives each file's flags, warnings, notes and new data, then the next actions for it, and
+4. **Clues from every file.** Once the last file has been read, the passphrases written anywhere in the run
+   are tried on the pictures steghide couldn't open (see [Linking files](#linking-files)).
+5. **The report** gives each file's flags, warnings, notes and new data, then the next actions for it, and
    ends with a count.
 
 A check that can't run says why, such as `skipped: steghide isn't installed`, and gives the command that
@@ -140,7 +143,8 @@ installs it. A check that crashes shows `crashed (see below)` with the error, an
 - **steghide**, on JPEG, BMP and WAV, tried with:
   - an empty passphrase;
   - the ones you give with `--passphrase`;
-  - short texts found earlier in the same file.
+  - short texts found earlier in the same file;
+  - at the end of the run, the clues found in the other files (see [Linking files](#linking-files)).
 
 ### Disk images and network captures
 
@@ -157,6 +161,27 @@ installs it. A check that crashes shows `crashed (see below)` with the error, an
   timeline of the disk's activity is shown and saved.
 - **Network captures** (tshark): up to 50 conversations, and up to 50 files sent over HTTP, FTP, TFTP, SMB
   and email, each one scanned. Encrypted conversations (TLS, SSH) are listed, not followed.
+
+### Linking files
+
+A challenge often leaves a picture's passphrase in another file: a `hint.txt` beside it, a comment in a second
+picture, a note in the same zip. Once the last file has been read, flagscan tries the clues found anywhere in
+the run on each picture steghide read but couldn't open:
+- **The clues:** the ones steghide tries in a picture (a comment, a metadata field, a decoded line), a PNG's
+  text chunk, a zip's comment, and in a text file every value after `password`, `passphrase`, `pass`, `key`
+  or `secret`, and the whole text when it holds 40 characters or fewer. Each is tried exactly as written:
+  nothing is guessed.
+- **The order:** a depth-first search. The clues from the files you gave come first, best first — labelled
+  values, then places a person writes, then the rest — each tried on every picture before the next. When a
+  picture opens, the clues in what came out are tried next, before the search goes back, so a chain of files
+  (a hint, a picture, a password inside it, a second picture) is followed to its end first.
+- **How many:** up to 20 more clues a picture and 100 tries in a run (50 and 500 with `--detailed`). No
+  passphrase is tried twice on a picture.
+- **What comes out** is saved beside the file it came from and scanned like any file found inside. Its clues
+  join the search, and so does a picture in it, which also gets the clues tried before it was found.
+
+The order the files are given in doesn't matter. The report shows all this in a Links section after the last
+file (see [Reading the report](#reading-the-report)).
 
 ### Next actions
 
@@ -280,6 +305,36 @@ tools: off for this scan (--no-tools)
 1 file found inside: add --save to keep them
 ```
 
+When a picture steghide couldn't open waits for a clue from another file (see [Linking files](#linking-files)),
+a Links section comes after the last file: a line saying what it will try, a block for each picture it
+tried, and each hidden file's own block after its picture. The blocks above it stay as they were. Here is
+the end of `python flagscan.py sample samples/steghide_hint.txt samples/steghide_passphrase.jpg`:
+
+```text
+Links: 2 clues from the other files to try on 1 picture
+
+[samples/steghide_passphrase.jpg] 4,105 bytes
+  Steghide, with clues from the other files: a hidden file came out with "old pier" (see below)
+
+  [!] steghide: a hidden file "flag.txt" (34 bytes) came out with "old pier", a clue from samples/steghide_hint.txt, after "password"
+  [~] the hidden file: steghide_passphrase.steghide.flag.txt
+  [*] saved: samples/steghide_passphrase.steghide.flag.txt
+
+[steghide_passphrase.steghide.flag.txt] 34 bytes
+  found inside: samples/steghide_passphrase.jpg, steghide (passphrase "old pier")
+  File type: text
+  ... 21 more lines: the rest of a text file's checks
+
+  [+] sample{typed_on_the_command_line}
+      found in: offset 0x0, via plain sight
+  [>] Suggested next actions:
+      1. Submit sample{typed_on_the_command_line}. If it is rejected it may be a decoy, so carry on with the steps below
+      2. Read it: look for anything that seems encoded (base64, hex, binary)
+      3. Try likely encodings: paste the text into CyberChef and use Magic
+
+2 files scanned, 1 flag
+```
+
 ### What a scan saves
 
 Some checks save a file beside the one scanned, named after it, in every scan:
@@ -369,7 +424,8 @@ explains each setting beside it.
   - how many things one file's scan may examine (200);
   - the longest chain of decodings (6);
   - how long one outside tool may run (120 seconds);
-  - how many files from a disk image or a capture are scanned.
+  - how many files from a disk image or a capture are scanned;
+  - how many clues steghide tries: 20 a picture (`clues`), and 100 from the other files in a run (`clue_tries`).
 - **`[limits.brief]` and `[limits.full]`**: a profile's own limits, put on top of `[limits]` for its scans.
 - **`[next_actions]`**: the advice for each file type, where `{file}` stands for the file's name.
 
@@ -384,7 +440,7 @@ python -m unittest discover -s tests
 start with `sample`, so `python flagscan.py sample samples/base64.txt` shows a check at work. The tests make
 their own fresh copy of the samples and check what flagscan says about each one.
 
-The whole suite has 1,120 tests. It takes about 12 minutes on Windows and 6 in WSL, most of it spent in the
+The whole suite has 1,154 tests. It takes about 18 minutes on Windows and 6 in WSL, most of it spent in the
 outside tools. Without Pillow, the 62 tests that need it are skipped.
 
 [UPDATE.md](UPDATE.md) logs every change since v1.0 and lists the ideas waiting to be built.

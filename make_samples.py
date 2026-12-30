@@ -1144,6 +1144,17 @@ SAMPLES += [
 ]
 
 
+# Step 49: linking files. The passphrase of steghide_passphrase.jpg, written in a text file of its own,
+# the way a challenge leaves a hint beside a picture. Scanned in the same run as the picture, the clue
+# round at the end of the run opens it:
+#     python flagscan.py sample samples/steghide_hint.txt samples/steghide_passphrase.jpg
+SAMPLES += [
+    Sample("steghide_hint.txt", b"Remember: the password is old pier\n", "text", [],
+           "the passphrase of steghide_passphrase.jpg in a file of its own: scanned in the same run, the "
+           "clue round at the end opens the picture"),
+]
+
+
 # Step 27: outside tools. exiftool reads metadata flagscan's own reader skips (an IPTC caption in
 # a JPEG, a PDF's document information) and undoes a text's own escaping (HTML's &#...;); binwalk
 # knows file signatures the hidden-files check doesn't (a bzip2 stream, in the middle of other

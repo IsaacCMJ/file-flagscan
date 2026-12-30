@@ -20,10 +20,12 @@ list of common words -- only text that is actually present in this file.
 
 "This file, found first" (Isaac's choice): only texts found on this same target, by the checks
 that ran before this one. A clue in another file of the same run, or one found after the picture
-was tried, is not used; those are in the Backlog.
+was tried, is tried at the end of the run instead, by the clue round (Step 49, toolkit/links.py),
+which reads every target's clues with clues_in below.
 """
 import re
 
+from ..filetype import identify, to_utf8
 from ..model import Finding, Kind
 from . import check, step
 from .exiftool import field_from_note
@@ -51,6 +53,10 @@ PEOPLE_XMP = ("dc:", "photoshop:Headline", "photoshop:LayerText")
 PEOPLE_FIELDS = {"Caption-Abstract", "By-line", "Headline", "Keywords", "ObjectName", "CopyrightNotice",
                  "Writer-Editor", "SpecialInstructions", "Credit", "Source", "Author", "Title", "Subject",
                  "Comment", "Description", "Artist", "Copyright", "OwnerName", "Creator"}
+# The same for a PNG's text chunks (Step 49): the keywords the PNG standard names for text a person
+# writes. "Software" and "Creation Time" are filled in by programs, so they rank with the rest.
+PEOPLE_CHUNKS = {"Title", "Author", "Description", "Copyright", "Disclaimer", "Warning", "Source", "Comment"}
+WHOLE_FILE = "the whole file"   # where a short text file's whole text came from (Step 49)
 
 
 def _trim(text):
@@ -73,11 +79,11 @@ def _source(finding):
     """For a note that carries text from inside the file, return (the text, where it came from, rank).
     Rank 1 is a place a person usually writes (a comment, a title); rank 2 is everywhere else.
     None for a note that carries no such text (a field count, a GPS position, a "couldn't be read" line)."""
-    # Only the notes that an earlier check can leave on a JPEG, BMP or WAV (the files this check runs
-    # on) are handled: a JPEG comment, a readable or keyword string, EXIF/XMP fields, the fields
-    # exiftool lists (since Step 27), and the text at the start of a BMP's pixel bits. A PNG text
-    # chunk and a zip comment can seed a passphrase too, but only under the wider "between files"
-    # reach (in the Backlog), so they are left for then.
+    # The notes an earlier check can leave on a JPEG, BMP or WAV (the files this check runs on): a JPEG
+    # comment, a readable or keyword string, EXIF/XMP fields, the fields exiftool lists (since Step 27),
+    # and the text at the start of a BMP's pixel bits. Since Step 49 the clue round reads every file's
+    # notes, so two that never reach a picture of their own count too: a PNG's text chunk and a zip's
+    # comment.
     field = field_from_note(finding)   # a field exiftool listed (Step 27): "IPTC Caption-Abstract: ..."
     if field:
         label, value = field
@@ -85,6 +91,12 @@ def _source(finding):
     message = finding.message
     if message.startswith("comment: "):
         return message[len("comment: "):], "the comment", 1
+    if message.startswith("zip comment: "):
+        return message[len("zip comment: "):], "the zip comment", 1
+    if message.startswith("text chunk "):   # "text chunk Comment: ..." (png_chunks)
+        key, sep, value = message[len("text chunk "):].partition(": ")
+        if sep:
+            return value, f"the text chunk {key}", 1 if key in PEOPLE_CHUNKS else 2
     if message.startswith("readable: "):
         how = f" ({finding.how})" if finding.how else ""
         return message[len("readable: "):], f"decoded text{how}", 2
@@ -141,6 +153,37 @@ def clues_for(target, context):
                 found[clue] = (rank, found[clue][1])   # a better reason to try it first; keep first source
     order.sort(key=lambda clue: found[clue][0])   # stable: same rank keeps the order first seen
     return [(clue, found[clue][1]) for clue in order]
+
+
+def text_clues(text):
+    """The clues a text file's own text offers (Step 49, Isaac's choice): the value after every label in
+    it ("password: sunset", "the key is sunset"), and the whole text when it is MAX_LENGTH characters or
+    fewer (a file holding only "sunset"). A long text's ordinary lines are not clues. Each is (the clue,
+    where it came from, rank), as _clues_from gives them: a label's value ranks first (0), the whole of a
+    short file next (1), since a person wrote it."""
+    clues = []
+    for labelled in LABEL.finditer(text):
+        value = _trim(labelled.group(2))
+        if value and len(value) <= MAX_LENGTH:
+            clues.append((value, f'after "{labelled.group(1).lower()}"', 0))
+    stripped = text.strip()
+    if len(stripped) <= 2 * MAX_LENGTH:   # a text twice a clue's length, the spaces round it aside, isn't a short file
+        whole = _trim(stripped)
+        if whole and len(whole) <= MAX_LENGTH:
+            clues.append((whole, WHOLE_FILE, 1))
+    return clues
+
+
+def clues_in(target, findings):
+    """Every clue one target offers, in the order found, each as (the clue, where it came from, rank): the
+    short texts its notes carry, as this check reads them on a picture, and, for a text file, what its own
+    text offers (text_clues). For the clue round (Step 49), which reads every target of a run: a clue may
+    come out more than once here, and the round keeps each once. A clue with a zero byte in it is left out:
+    no program can be given one."""
+    clues = [clue for finding in findings if finding.kind is Kind.NOTE for clue in _clues_from(finding)]
+    if identify(target.data)[0] == "text":
+        clues += text_clues(to_utf8(target.data).decode("utf-8", "replace").lstrip("\ufeff"))   # no byte-order mark
+    return [clue for clue in clues if "\0" not in clue[0]]
 
 
 @check("passphrase_clues", about="Short texts already found in the file, listed as passphrases steghide can try",

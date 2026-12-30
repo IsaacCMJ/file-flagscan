@@ -22,6 +22,7 @@ its own, with its own branch and pull request; when one is built, its lines move
 | 46. Exiftool reads files together | The files waiting in one scan share exiftool's runs too: on the test disk exiftool started 4 times, not 200, and the scan took 86 seconds (202 before Step 45) |
 | 47. Decode does less repeated work | Decode took 21.8 seconds instead of 33.1 over the test disk's files, and found the same in every one |
 | 48. Strings on big files | Strings took 4.3 seconds instead of 13.0 on the test disk image, and found the same |
+| 49. Clues from every file | A passphrase written in one file (a `hint.txt`, a comment, a PNG text chunk) is tried, at the end of the run, on the pictures steghide couldn't open, and the report shows it in a Links section |
 
 ### Step 36: faster disk images
 
@@ -160,6 +161,34 @@ its own, with its own branch and pull request; when one is built, its lines move
 - In WSL, on the 210 MB test disk image: Strings took 4.3 seconds instead of 13.0, and the whole scan
   65 seconds instead of 75. Every file examined gave the same findings.
 
+### Step 49: clues from every file
+
+- The first step of Phase 10, linking files. Each file given was scanned on its own, and steghide tried only
+  the clues found in the picture itself, before it ran. So `the password is old pier` in a `hint.txt` given
+  beside `photo.jpg` was never tried on it, and nor was a clue read later in the same scan (a hint after the
+  picture in the same zip). Now, once the last file has been read, a clue round tries the clues found
+  anywhere in the run on each picture steghide read but couldn't open. The order of the files doesn't matter.
+- A clue is what steghide's own clues are (a comment, a metadata field, a decoded line), and now also a PNG's
+  text chunk, a zip's comment, and a text file's own text: every value after `password`, `passphrase`,
+  `pass`, `key` or `secret`, and the whole text when it holds 40 characters or fewer. The round is a
+  depth-first search (Isaac's choice, over a weighted search that would need a weighting system): the clues
+  from the files given go first — labelled values, then places a person writes, then the rest, the best on
+  every picture before the next — and when a picture opens, the clues in what came out are tried on the
+  pictures still closed before the search goes back, so a chain is followed to its end first. A picture gets
+  up to 20 more (the `clues` limit, 50 with `--detailed`), and a run makes at most 100 tries (`clue_tries`
+  under `[limits]`, 500 with `--detailed`). No passphrase is tried twice on a picture, and nothing is
+  guessed: only the texts found, as they are written.
+- The report has a Links section after the last file: a line saying what it will try, a short block for each
+  picture it tried, and each hidden file's own block after its picture. The scan's blocks stay as they were.
+  What comes out is saved beside the file it came from and scanned, and its clues join the search, so a chain
+  (a hint, a picture, a password inside it, a second picture) goes on. A picture that comes out joins too, and
+  also gets the clues tried before it was found. `--json` marks the section's blocks (`in_links`) and lists
+  what opened what (`links`).
+- A clue with a zero byte in it is left out, as no program can be given one. A try that crashes is a warning in
+  its picture's block, and the round goes on.
+- A try takes 4 ms in WSL on the 4 KB sample and 80 ms on a 2 MB photo; from Windows about half a second, as
+  each starts WSL. Over the samples, where 25 pictures wait, the round's 100 tries took 0.6 seconds in WSL.
+
 ## Next
 
 The next step is picked from Waiting.
@@ -261,13 +290,15 @@ The next step is picked from Waiting.
 - TLS with a key log file (`SSLKEYLOGFILE`); logins sent in the open (FTP, telnet, HTTP basic auth).
 
 **Passwords and passphrases**
-- Passphrase clues: try a picture's clues again at the end of the scan, try clues from the other files of
-  the same run, and leave out a clue that is really a flag.
+- Passphrase clues: leave out a clue that is really a flag. (Step 49 tries the clues found anywhere in the
+  run, later in the same scan too.)
 - Try the clues as zip passwords, once flagscan can test one.
 - An opt-in word list (`--wordlist`, rockyou) for locked zips and steghide.
 
 **Linking files together (the long-term goal):** what one file reveals (a password, a key, a hint) is tried
-on the others. A first piece: when a decoded message mentions a password, suggest trying it on the other files.
+on the others. Step 49 does it for steghide: every file's clues are tried on the pictures it couldn't open.
+Still waiting: the same clues as zip passwords, and a decoded message that mentions a password pointed out
+for the other files.
 
 ### Output and comfort
 

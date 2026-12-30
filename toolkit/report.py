@@ -89,9 +89,10 @@ class TerminalReporter:
         if scan_line:   # a brief or a detailed scan says so (Step 38)
             self._say(scan_line)
 
-    def begin(self, target):
-        """Open a target's block: its name and size, and where it was found. Shown as its scan starts."""
-        if target.depth == 0:
+    def begin(self, target, again=False):
+        """Open a target's block: its name and size, and where it was found. Shown as its scan starts.
+        `again` for a file shown a second time (in the Links section, Step 49), which isn't counted again."""
+        if target.depth == 0 and not again:
             self.files += 1  # things found inside a file get a block too, but aren't counted as files
         self.current, self.shown = target, []
         self._say()
@@ -107,10 +108,11 @@ class TerminalReporter:
         if self.show_steps:
             self._say("  " + self._paint(_step_colour(finding), finding.message))
 
-    def file(self, target, findings):
-        """Finish a target's block: its findings in the order found, then the next actions as a to-do list."""
+    def file(self, target, findings, again=False):
+        """Finish a target's block: its findings in the order found, then the next actions as a to-do list.
+        `again`: the file was shown before, and this block is more about it (see begin)."""
         if target is not self.current:
-            self.begin(target)
+            self.begin(target, again)
         if not self.shown:   # nobody passed the steps on as they happened, so show them now
             for finding in findings:
                 if finding.kind is Kind.STEP:
@@ -138,6 +140,12 @@ class TerminalReporter:
             for number, action in enumerate(actions, 1):
                 self._say(f"      {number}. {action.message}")
         self.current = None
+
+    def section(self, *lines):
+        """Lines of their own between the blocks, after a blank line: the Links section's (Step 49)."""
+        self._say()
+        for line in lines:
+            self._say(line)
 
     def summary_line(self):
         flags = _plural(len(self.flags), "flag") if self.flags else "no flags"
