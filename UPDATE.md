@@ -24,6 +24,7 @@ its own, with its own branch and pull request; when one is built, its lines move
 | 48. Strings on big files | Strings took 4.3 seconds instead of 13.0 on the test disk image, and found the same |
 | 49. Clues from every file | A passphrase written in one file (a `hint.txt`, a comment, a PNG text chunk) is tried, at the end of the run, on the pictures steghide couldn't open, and the report shows it in a Links section |
 | 50. Footprints | `--json` gives every file of a run a footprint: a small record of where it was found, its name, its times, what made it, and which other files its text names. The groundwork for saying which files help each other |
+| 49b. Fewer clue tries in the tests | The tests that scan every sample together make 5 tries in the clue round, not 100 or 500: a full test run starts steghide 146 times instead of 656 |
 
 ### Step 36: faster disk images
 
@@ -215,6 +216,14 @@ its own, with its own branch and pull request; when one is built, its lines move
 - In WSL it costs about half a millisecond for a small file, 40 for a megabyte of ordinary text, and 300 for a
   megabyte of nothing but file names. Until the last file has been read the texts wait in memory, packed to
   about a third of their size.
+
+### Step 49b: fewer clue tries in the tests
+
+- A change to the tests only, built after Step 50. Since Step 49, scanning all the samples in one run also tries
+  the clues of each on the pictures of the others. Six tests do that, though none of them is about the clue round,
+  so a full test run started steghide 656 times instead of 112, at about 0.45 seconds each from Windows. Those six
+  now make 5 tries, enough for the round to run, and a full test run starts steghide 146 times: about 4 minutes
+  less on Windows.
 
 ## Next
 

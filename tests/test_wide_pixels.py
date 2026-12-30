@@ -13,7 +13,7 @@ import zipfile
 from unittest import mock
 
 import make_samples
-from tests.helpers import HAS_PILLOW, blocks, run, sample, usable
+from tests.helpers import FEW_TRIES, HAS_PILLOW, blocks, run, sample, usable
 from toolkit.checks import load_checks, pixel_bits_wide
 from toolkit.checks.pixel_bits_wide import channel_orders, pack_bits
 from toolkit.model import Context, Kind, Target
@@ -221,7 +221,8 @@ class OtherDirections(unittest.TestCase):
         self.assertIn("[*] pixel directions: 1904 readings in 7 more directions", report["lsb_alpha.png"])
 
     def test_every_sample_gives_exactly_its_flags_in_a_full_scan(self):
-        _, out, _ = run("sample", *(sample(s.name) for s in usable(make_samples.SAMPLES)), "--profile", "full")
+        _, out, _ = run("sample", *(sample(s.name) for s in usable(make_samples.SAMPLES)), "--profile", "full",
+                        clue_tries=FEW_TRIES)
         report = blocks(out)
         for s in usable(make_samples.SAMPLES):
             with self.subTest(sample=s.name, why=s.about):

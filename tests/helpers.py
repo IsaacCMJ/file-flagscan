@@ -9,6 +9,7 @@ from unittest import mock
 
 import make_samples
 from toolkit import asking, cli, tools
+from toolkit.config import load_config
 
 _folder = tempfile.TemporaryDirectory(prefix="flagscan-samples-")
 SAMPLES = make_samples.build(_folder.name)  # a fresh copy for every test run, removed afterwards
@@ -94,18 +95,37 @@ class Keyboard(io.StringIO):
         return True
 
 
-def run(*args, keyboard=None):
+# The clue round's tries in a test that scans many samples together but isn't about the round (Step 49b): each new
+# try starts steghide, which takes about half a second from Windows, and there would be 100 (500 in a full scan)
+FEW_TRIES = 5
+
+
+def _config_with(clue_tries):
+    """load_config, except that the clue round makes at most this many tries in a run, whatever the profile."""
+    def load():
+        config = load_config()
+        for limits in (config["limits"], config["limits"]["full"]):
+            limits["clue_tries"] = clue_tries
+        return config
+    return load
+
+
+def run(*args, keyboard=None, clue_tries=None):
     """Run flagscan with these arguments. Returns (exit code, what it printed, its error text).
 
     No one is at the keyboard, so flagscan typed alone never waits for an answer (Step 35), whatever runs
     the suite; the input itself is left alone, for the tests that put in their own. With `keyboard` (the
-    lines a person types), a terminal holding those lines is the input, for Step 35's questions."""
+    lines a person types), a terminal holding those lines is the input, for Step 35's questions.
+    `clue_tries`, if given, is that limit in place of the one in flagscan.toml (see FEW_TRIES)."""
     out, err = io.StringIO(), io.StringIO()
     if keyboard is None:
         stand_in = mock.patch.object(asking, "at_keyboard", lambda stream=None: False)
     else:
         stand_in = mock.patch.object(sys, "stdin", Keyboard(keyboard))
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), stand_in:
+    config = contextlib.nullcontext()
+    if clue_tries is not None:
+        config = mock.patch.object(cli, "load_config", _config_with(clue_tries))
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), stand_in, config:
         code = cli.main([str(arg) for arg in args])
     return code, out.getvalue(), err.getvalue()
 

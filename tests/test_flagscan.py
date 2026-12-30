@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 import make_samples
-from tests.helpers import blocks, run, sample, usable
+from tests.helpers import FEW_TRIES, blocks, run, sample, usable
 from toolkit import checks, engine
 from toolkit.config import ConfigError, load_config
 from toolkit.model import Context, Finding, Kind, Target
@@ -122,7 +122,7 @@ class FileType(unittest.TestCase):
     """Step 3: the real type comes from the first bytes; next actions come from the config."""
 
     def test_every_sample_reports_its_real_type(self):
-        _, out, _ = run(PREFIX, *(sample(s.name) for s in make_samples.SAMPLES))
+        _, out, _ = run(PREFIX, *(sample(s.name) for s in make_samples.SAMPLES), clue_tries=FEW_TRIES)
         report = blocks(out)
         for s in make_samples.SAMPLES:
             with self.subTest(sample=s.name, why=s.about):
@@ -161,7 +161,7 @@ class FlagSearch(unittest.TestCase):
         return [line.strip()[4:] for line in block.splitlines() if line.strip().startswith("[+] ")]
 
     def test_every_sample_gives_exactly_its_flags(self):
-        _, out, _ = run(PREFIX, *(sample(s.name) for s in usable(make_samples.SAMPLES)))
+        _, out, _ = run(PREFIX, *(sample(s.name) for s in usable(make_samples.SAMPLES)), clue_tries=FEW_TRIES)
         report = blocks(out)
         for s in usable(make_samples.SAMPLES):
             with self.subTest(sample=s.name, why=s.about):
@@ -169,7 +169,7 @@ class FlagSearch(unittest.TestCase):
                 self.assertEqual(self.flags_in(report[s.name]), s.flags if s.profile == "quick" else [])
 
     def test_another_prefix_finds_nothing(self):
-        _, out, _ = run("academy", *(sample(s.name) for s in make_samples.SAMPLES))
+        _, out, _ = run("academy", *(sample(s.name) for s in make_samples.SAMPLES), clue_tries=FEW_TRIES)
         self.assertNotIn("[+]", out)
         self.assertTrue(any(line.endswith(" scanned, no flags") for line in out.splitlines()))   # Step 34 adds a line
 
