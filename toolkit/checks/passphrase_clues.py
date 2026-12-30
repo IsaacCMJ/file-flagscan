@@ -75,10 +75,11 @@ def _trim(text):
     return text
 
 
-def _source(finding):
+def source_of(finding):
     """For a note that carries text from inside the file, return (the text, where it came from, rank).
     Rank 1 is a place a person usually writes (a comment, a title); rank 2 is everywhere else.
-    None for a note that carries no such text (a field count, a GPS position, a "couldn't be read" line)."""
+    None for a note that carries no such text (a field count, a GPS position, a "couldn't be read" line).
+    Footprints (Step 50) read a file's fields and comments with it too."""
     # The notes an earlier check can leave on a JPEG, BMP or WAV (the files this check runs on): a JPEG
     # comment, a readable or keyword string, EXIF/XMP fields, the fields exiftool lists (since Step 27),
     # and the text at the start of a BMP's pixel bits. Since Step 49 the clue round reads every file's
@@ -120,7 +121,7 @@ def _source(finding):
 def _clues_from(finding):
     """The clues one note offers: the whole text if it is short, and any value after a label.
     Each is (the clue, where it came from, rank); the label value ranks first (rank 0)."""
-    found = _source(finding)
+    found = source_of(finding)
     if found is None:
         return []
     text, source, rank = found

@@ -23,6 +23,7 @@ its own, with its own branch and pull request; when one is built, its lines move
 | 47. Decode does less repeated work | Decode took 21.8 seconds instead of 33.1 over the test disk's files, and found the same in every one |
 | 48. Strings on big files | Strings took 4.3 seconds instead of 13.0 on the test disk image, and found the same |
 | 49. Clues from every file | A passphrase written in one file (a `hint.txt`, a comment, a PNG text chunk) is tried, at the end of the run, on the pictures steghide couldn't open, and the report shows it in a Links section |
+| 50. Footprints | `--json` gives every file of a run a footprint: a small record of where it was found, its name, its times, what made it, and which other files its text names. The groundwork for saying which files help each other |
 
 ### Step 36: faster disk images
 
@@ -188,6 +189,32 @@ its own, with its own branch and pull request; when one is built, its lines move
   its picture's block, and the round goes on.
 - A try takes 4 ms in WSL on the 4 KB sample and 80 ms on a 2 MB photo; from Windows about half a second, as
   each starts WSL. Over the samples, where 25 pictures wait, the round's 100 tries took 0.6 seconds in WSL.
+
+### Step 50: footprints
+
+- The groundwork for saying how near two files of a run are, near meaning that one helps to open or solve the
+  other. That can only be worked out from traces that were written down, and most were thrown away: a zip's
+  time for each file was never read, and two zips that each held an `inner.zip` gave two different `hint.txt`
+  files with the same line, "inner.zip, inside the zip". Now every file gets a footprint, a small record of
+  its traces, in the `--json` report. Nothing is scored yet, no clue is tried in a different order, and the
+  screen is the same as before.
+- What it holds: the file's number in the run (every link between files is a number, as names repeat); each
+  place it was found in, with the name and the times it has there; the camera, author and program that made it;
+  the times written inside it; the other files its text names; and the names locked inside it.
+- Each time is kept as it was written, with what kept it and on which clock: a zip's local time, and the exact
+  UTC time many zip programs add; a tar's, a gzip's and a PNG's UTC; a camera's local time, with its time zone
+  if the camera said it. FAT disks and CDs keep local time, the other disks UTC. For a file you give, it is the
+  time your own disk has. GPS positions are left out.
+- A file is named by its whole name (`photo.jpg`), or by its name without the ending (`photo`), a weaker sign
+  that is kept apart and looked for only in texts of 1,000 characters or fewer. Capitals don't matter, a name
+  can hold spaces or stand among Chinese characters, and a name that is part of a longer one doesn't count. The
+  first 1 MB of a text file is looked through, and the comments, fields and decoded texts of any file.
+- A footprint holds only what is known before a clue is tried: it is finished before the clue round starts, and
+  never says what opened a picture. Otherwise a model trained on footprints would learn to read the answer. A
+  file that comes out during the round gets its own, marked `late`, and changes none of the others.
+- In WSL it costs about half a millisecond for a small file, 40 for a megabyte of ordinary text, and 300 for a
+  megabyte of nothing but file names. Until the last file has been read the texts wait in memory, packed to
+  about a third of their size.
 
 ## Next
 

@@ -1,4 +1,4 @@
-"""The two shapes everything passes around: what is being examined, and what was found."""
+"""The shapes everything passes around: what is being examined, and what was found."""
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -14,6 +14,16 @@ class Kind(Enum):
     STEP = "step"            # what one step of the scan did, e.g. "Base64 Decode: not base64"; shown as progress
 
 
+@dataclass(frozen=True)
+class Time:
+    """A time kept for a file, as it was written there: never converted from one clock to another (since Step 50)."""
+    what: str       # what happened then: "modified", "created", "taken"...
+    when: object    # seconds since 1970, or (year, month, day, hour, minute, second), or the first three for a day alone
+    source: str     # what kept it: "zip", "tar", "disk", "your disk", "camera"...
+    clock: str      # "UTC", or how far from it ("+08:00"), or "local": the time of day where it was written, which
+                    # doesn't say where that was
+
+
 @dataclass
 class Target:
     """The thing being examined."""
@@ -26,6 +36,12 @@ class Target:
     prepared: dict = field(default_factory=dict, compare=False, repr=False)   # answers a check got for it while
                              # running on another target, {check name: answer}, used when that check runs on it (since
                              # Step 45: binwalk reads the files waiting in a scan together)
+    # What its footprint is made of (toolkit/footprint.py, since Step 50), filled in by whatever hands the file over
+    own_name: str = ""       # the name it had where it was found (its path inside a zip, a gzip's stored name); empty
+                             # when it had none there, and flagscan made up the one above
+    times: tuple = ()        # the times kept for it there, each a Time
+    locked: tuple = ()       # filled in by the archives check: the names of the files locked inside it
+    footprint: object = field(default=None, compare=False, repr=False)   # its footprint, in a run that makes them
 
 
 @dataclass

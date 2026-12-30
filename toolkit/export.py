@@ -13,8 +13,9 @@ twice. Without --save, the last line says how many files stayed in memory.
 
 --json writes everything the screen shows, as data: for each file its name, size, SHA-256, type,
 what it was found inside, each step with its outcome, each finding, the next actions and where it
-was saved; then every flag, and what the clue round opened (Step 49). It never writes over a file
-either (report (1).json).
+was saved; then every flag, what the clue round opened (Step 49), and each file's footprint, a line
+each (Step 50: the traces it carries, which the screen doesn't show; see toolkit/footprint.py). It never
+writes over a file either (report (1).json).
 """
 import hashlib
 import json
@@ -183,6 +184,7 @@ class JsonReport:
         shown = listed(findings, said_by(steps))
         _, kind = identify(target.data)
         self.files.append({
+            "number": target.footprint.number if target.footprint is not None else None,   # its footprint's (Step 50)
             "name": target.name,
             "size": len(target.data),
             "sha256": hashlib.sha256(target.data).hexdigest(),
@@ -202,12 +204,15 @@ class JsonReport:
             if finding.kind is Kind.FLAG and entry not in self.flags:
                 self.flags.append(entry)
 
-    def write(self, wanted, files_scanned, summary):
+    def write(self, wanted, files_scanned, summary, footprints=()):
         """Write the report to `wanted`, or a numbered name beside it when that is taken. Returns the path."""
         path = free_name(wanted)
         document = {**self.head, "files_scanned": files_scanned, "summary": summary,
-                    "flags": self.flags, "files": self.files, "links": self.links}
+                    "flags": self.flags, "files": self.files, "links": self.links, "footprints": []}
         text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+        if footprints:   # a line each, so they can be read down the page, or taken out one by one
+            lines = ",\n".join("    " + json.dumps(footprint, ensure_ascii=False) for footprint in footprints)
+            text = text.removesuffix("[]\n}\n") + f"[\n{lines}\n  ]\n}}\n"
         with open(path, "xb") as handle:
             # a name read from a Linux disk can hold a byte that isn't UTF-8 (a lone surrogate here):
             # written as \udcxx, which is how JSON spells it

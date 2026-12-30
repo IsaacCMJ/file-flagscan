@@ -246,7 +246,7 @@ Next file or text (an empty line stops):
 | `--quiet`, `-q` | shows only the findings, not each step |
 | `--passphrase sunset` | also tries this steghide passphrase; give it again for more |
 | `--save` | keeps every file found inside, at any depth, in a folder beside the file (`chall_extracted` for `chall.zip`) |
-| `--json report.json` | also writes the whole report as data |
+| `--json report.json` | also writes the whole report as data, with a [footprint](#footprints-in-the-json-report) for each file |
 | `--no-tools` | runs no outside program, only flagscan's own checks. Much quicker, but it finds less |
 | `--binwalk --zsteg` | runs only the outside tools named, even one the profile leaves out. The names are `--steghide`, `--zsteg`, `--pngcheck`, `--exiftool`, `--binwalk`, `--sleuthkit` and `--tshark` |
 | `--list` | lists every check (what it does, on which file types, what it needs) and the next-move rules |
@@ -334,6 +334,41 @@ Links: 2 clues from the other files to try on 1 picture
 
 2 files scanned, 1 flag
 ```
+
+### Footprints in the JSON report
+
+`--json` also gives every file of a run a footprint: a small record of the traces it carries, written the same
+way for each. Footprints are the groundwork for a later step, which will compare them to say how likely one file
+is to help open or solve another. Nothing uses them yet, and the screen doesn't show them. Here is the one for
+`hint.txt` from `python flagscan.py sample samples/footprints.zip --json footprints.json`, spread over more
+lines than the report uses:
+
+```json
+{"number": 2, "name": "hint.txt",
+ "places": [{"inside": 1, "how": "zip", "name": "hint.txt",
+             "times": [{"what": "modified", "when": "2026-12-01 14:02:00", "source": "zip", "clock": "local"}]}],
+ "made_by": {"camera": [], "author": [], "program": []}, "times": [],
+ "mentions": [{"name": "photo.jpg", "whole": true, "files": [3], "locked_in": [], "where": "its text"}],
+ "more_mentions": false, "locked": [], "late": false, "problem": null}
+```
+
+It was found in file 1 (the zip), which says it was last changed at 14:02, and its text names file 3.
+
+| Key | What it holds |
+|---|---|
+| `number`, `name` | the file's number in the run, and what the report calls it. Names repeat, so every link between files is a number; each block under `files` has it too |
+| `places` | where the file was found: inside which file (`null` for one you gave), how, the name it has there (`null` if it has none, and flagscan made one up for the report), and the times kept for it there. The same bytes found twice in one file you gave have one footprint, with both places |
+| `made_by` | the camera, author and program that the file's own fields name |
+| `times` | the times written inside the file itself, such as when a photo was taken |
+| `mentions` | the other files its text names, in full (`photo.jpg`) or without the ending (`photo`, with `"whole": false`). The second is a weaker sign, so it is looked for only in texts of 1,000 characters or fewer. `locked_in` gives the zips that hold a file of that name behind a password |
+| `more_mentions` | `true` when there may be more: only the first 1 MB of a text file, and the first 100 characters of a comment or a field, are looked through, and 100 names are kept |
+| `locked` | the names of the files locked inside it |
+| `late` | `true` for a file the clue round got out of a picture (see [Linking files](#linking-files)) |
+| `problem` | what went wrong, if a file's traces couldn't be read |
+
+A time is kept as it was written, and `clock` says which clock that is: `UTC`, a time zone (`+08:00`), or
+`local`, the time of day wherever it was written. A zip keeps local time and often UTC too; then both are there.
+A footprint never says what opened a picture, and it leaves out where a photo was taken.
 
 ### What a scan saves
 
@@ -440,7 +475,7 @@ python -m unittest discover -s tests
 start with `sample`, so `python flagscan.py sample samples/base64.txt` shows a check at work. The tests make
 their own fresh copy of the samples and check what flagscan says about each one.
 
-The whole suite has 1,154 tests. It takes about 18 minutes on Windows and 6 in WSL, most of it spent in the
+The whole suite has 1,203 tests. It takes about 18 minutes on Windows and 6 in WSL, most of it spent in the
 outside tools. Without Pillow, the 62 tests that need it are skipped.
 
 [UPDATE.md](UPDATE.md) logs every change since v1.0 and lists the ideas waiting to be built.

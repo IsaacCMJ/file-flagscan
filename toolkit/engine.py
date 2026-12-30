@@ -20,6 +20,9 @@ What comes next (Step 45): each check's context also offers `waiting`, a functio
 waiting in the queue that the same check will run on too (by their file type's list, the check's file
 types and their skip_checks), so a check that runs an outside program can read them in the same run
 (binwalk takes longer to start than to read a small file). Each target's type is worked out once.
+
+Footprints (Step 50): given the run's footprints, a scan makes one for each file it finds inside another, and
+when the same bytes turn up again, adds that place to the footprint they have (toolkit/footprint.py).
 """
 import hashlib
 from collections import deque
@@ -188,15 +191,16 @@ def run_checks(target, names, checks, context, type_key=None, progress=None, ear
     return _each_once(findings)
 
 
-def scan(first, context, checks, profile="quick", progress=None):
+def scan(first, context, checks, profile="quick", progress=None, footprints=None):
     """Scan one target and everything found inside it. Yields (target, findings) one at a time.
 
     `progress`, if given, hears about each target as it starts (progress.begin) and each step as
-    it finishes (progress.step), so a report can follow along live.
+    it finishes (progress.step), so a report can follow along live. `footprints`, if given, is the
+    run's Footprints, where `first` has its own already (Step 50).
     """
     limits = {**DEFAULT_LIMITS, **context.config.get("limits", {})}
     queue = deque([first])
-    seen = {hashlib.sha1(first.data).digest()}
+    seen = {hashlib.sha1(first.data).digest(): first.footprint}   # what was examined: its bytes' SHA-1, its footprint
     examined = 0
     found_so_far = []   # (target, finding) for everything found in this scan so far, told to later checks
     kinds = {}   # the type of a target waiting in the queue, by its id, once a check has asked (Step 45)
@@ -227,8 +231,10 @@ def scan(first, context, checks, profile="quick", progress=None):
             if child is None:
                 continue
             fingerprint = hashlib.sha1(child.data).digest()
-            if fingerprint in seen:
-                continue  # the same bytes were already examined in this scan
+            if fingerprint in seen:   # the same bytes were already examined in this scan
+                if footprints is not None:
+                    footprints.again(seen[fingerprint], child, target, finding.check)
+                continue
             child.depth = target.depth + 1
             if child.depth > limits["depth"]:
                 findings.append(Finding(Kind.WARNING, f"not followed: {child.name} is nested deeper than "
@@ -237,6 +243,6 @@ def scan(first, context, checks, profile="quick", progress=None):
                 findings.append(Finding(Kind.WARNING, f"not followed: {child.name} is over the limit of "
                                         f"{limits['targets']} items per scan", check="engine"))
             else:
-                seen.add(fingerprint)
+                seen[fingerprint] = footprints.found(child, target, finding.check) if footprints is not None else None
                 queue.append(child)
         yield target, advise(target, findings, context)

@@ -108,7 +108,7 @@ def opened(target, passphrase, source, data, seconds):
     return [Finding(Kind.WARNING, f"steghide: {what} ({size}) came out with {_said(passphrase)}{from_clue}",
                     check="steghide"),
             Finding(Kind.DATA, f"the hidden file: {new_name}", check="steghide", save_as=new_name,
-                    data=Target(name=new_name, data=data, origin=f"{target.name}, steghide ({which})"))]
+                    data=Target(name=new_name, data=data, origin=f"{target.name}, steghide ({which})", own_name=stored))]
 
 
 NOTHING_OUT = "nothing came out with"   # how the check's step line starts when every passphrase was wrong

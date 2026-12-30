@@ -2153,6 +2153,29 @@ SAMPLES += [
 ]
 
 
+# Step 50: footprints. A zip the way a person makes one: a hint that names the picture beside it, each file
+# with the time it was last changed, and in the picture the camera's name and the time it was taken
+def dated_zip(members):
+    """A zip holding {name: (its bytes, when it was last changed)}, compressed, so only opening it shows them."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, (data, changed) in members.items():
+            archive.writestr(zipfile.ZipInfo(name, date_time=changed), data, zipfile.ZIP_DEFLATED)
+    return buffer.getvalue()
+
+
+SAMPLES += [
+    Sample("footprints.zip", dated_zip({
+        "hint.txt": (b"Look closely at photo.jpg: everything you need is in the picture.\n", (2026, 12, 1, 14, 2, 0)),
+        "photo.jpg": (jpeg_with_exif(exif_bytes([(0x010F, 2, "Canon"), (0x0110, 2, "Canon EOS 80D")],
+                                                exif=[(0x9003, 2, "2026:12:01 13:58:00")])), (2026, 12, 1, 14, 5, 0)),
+    }), "ZIP archive", [],
+           "a hint and the picture it names, in one zip: with --json, their footprints say which zip they came from, "
+           "the time it kept for each, the camera that took the picture, and that the hint names the picture",
+           inside={"hint.txt": [], "photo.jpg": []}),
+]
+
+
 def build(folder=SAMPLES_DIR):
     """Write every sample into the folder and return the folder."""
     folder = Path(folder)
