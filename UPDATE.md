@@ -26,6 +26,7 @@ its own, with its own branch and pull request; when one is built, its lines move
 | 50. Footprints | `--json` gives every file of a run a footprint: a small record of where it was found, its name, its times, what made it, and which other files its text names. The groundwork for saying which files help each other |
 | 49b. Fewer clue tries in the tests | The tests that scan every sample together make 5 tries in the clue round, not 100 or 500: a full test run starts steghide 146 times instead of 656 |
 | 51. Nearness scoring | The clues of the other files are tried best bet first: signs that a file helps to open another (it names it, their names match, they share a folder) are worth points. The report says what spoke for a clue, and which files are nearest to a picture or a locked zip that stays closed |
+| 25b. Tool folders are removed | On Windows, every run of an outside tool in WSL left an empty folder in the temp folder (51 in a scan of four samples); now none stays |
 
 ### Step 36: faster disk images
 
@@ -257,6 +258,18 @@ its own, with its own branch and pull request; when one is built, its lines move
   with it ("in", "after"), as the samples have nothing to do with each other.
 - Working out the points takes 0.03 seconds for 100 texts and 50 pictures, and about 7 seconds for 5,000 texts
   and 300 pictures (on Windows). Only the clues are kept until the round, not the files they came from.
+
+### Step 25b: tool folders are removed
+
+- A fix to Step 25, built after Step 51. An outside tool runs in a folder of its own in the computer's temp
+  folder, which flagscan deletes when the tool is done. On Windows only the files in it went: WSL holds on to the
+  folder for 4 to 15 milliseconds after its program has ended, Windows doesn't delete a folder in use, and
+  flagscan tried once and ignored the error. So every run of a tool in WSL left an empty folder behind: 51 in a
+  scan of four samples, and about 55,000 on one computer in five weeks.
+- flagscan now tries again until the folder is gone, for 2 seconds at most. That adds about 12 milliseconds to a
+  run of a tool, which itself takes about 400. The report is the same.
+- The empty folders left by earlier versions stay until you delete them. They are in `%TEMP%`, and their names
+  start with `flagscan-tool-`.
 
 ## Next
 
