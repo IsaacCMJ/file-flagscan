@@ -259,13 +259,14 @@ class Round:
             try:
                 came_to, result = steghide.attempt(picture.target, pair.text, self.seconds)
                 if came_to == steghide.OPENED:
-                    findings, hidden = self._opened(picture, pair, result.files[steghide.OUT])
+                    findings, hidden, followed = self._opened(picture, pair, result.files[steghide.OUT])
             except Exception as problem:  # one broken try must not end the run, as one broken check doesn't
                 picture.crashed.append((pair.text, f"{type(problem).__name__}: {problem}"))
                 continue
             if came_to == steghide.OPENED:
                 picture.opened = True
-                yield picture, findings + self._crashes(picture), hidden
+                yield picture, findings + self._crashes(picture), hidden if followed else None
+                self.links[-1]["hidden_file"] = hidden.name   # saving it may have given it a number (Step 52)
             elif came_to == steghide.STOPPED:
                 picture.ended = [self._step(f"stopped after {self.seconds} seconds (see below)"),
                                  stopped("steghide", "steghide", self.seconds)]
@@ -295,8 +296,8 @@ class Round:
         return {"points": sum(signs.values()), "signs": signs}
 
     def _opened(self, picture, pair, data):
-        """The findings for a picture that opened, and its hidden file to scan (None when it lies deeper than
-        the depth limit, as the engine would leave it)."""
+        """The findings for a picture that opened, its hidden file, and whether to scan that: not when it lies
+        deeper than the depth limit, as the engine would leave it."""
         clue_from = f"{pair.source.name}, {pair.where}"
         reasons = Nearness(self.traces, picture.number).reasons(pair.source.number, pair.signs)
         findings = [self._step(f'a hidden file came out with "{pair.text}" (see below)'),
@@ -310,8 +311,8 @@ class Round:
         if hidden.depth > self.depth:
             findings.append(Finding(Kind.WARNING, f"not followed: {hidden.name} is nested deeper than the limit of "
                                     f"{self.depth}", check="engine"))
-            return findings, None
-        return findings, hidden
+            return findings, hidden, False
+        return findings, hidden, True
 
     def _closing(self, picture):
         """The findings for a picture that didn't open."""

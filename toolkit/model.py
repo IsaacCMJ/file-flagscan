@@ -43,6 +43,12 @@ class Target:
     locked: tuple = ()       # filled in by the archives check: the names of the files locked inside it
     footprint: object = field(default=None, compare=False, repr=False)   # its footprint, in a run that makes them
 
+    def rename(self, name):
+        """Call it `name` from here on, in its footprint too: the copy saved of it got that name (Step 52)."""
+        self.name = name
+        if self.footprint is not None:
+            self.footprint.name = name
+
 
 @dataclass
 class Context:
@@ -66,5 +72,6 @@ class Finding:
     where: str = ""                # the place in the file, e.g. "text chunk 'Comment'"
     how: str = ""                  # the steps that led there, e.g. "base64"
     data: Target | None = None     # for Kind.DATA: the new thing to examine; for Kind.SAVED: the file to write
-    save_as: str = ""              # the name to save the data under, beside the scanned file. Kind.SAVED
-                                   # may put it in a folder, e.g. "chall_planes/red_bit0.png"
+    save_as: str = ""              # the name to save the data under, beside the scanned file; it gets a number
+                                   # when something else has that name (since Step 52). Kind.SAVED may put it in
+                                   # a folder, e.g. "chall_planes/red_bit0.png"

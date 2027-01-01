@@ -421,8 +421,16 @@ Some checks save a file beside the one scanned, named after it, in every scan:
 | `disk_deleted` folder | a disk image's deleted files |
 | `disk_timeline.csv` | a disk image's timeline |
 
-A second scan writes these again, over the first. `--save` and `--json` never write over anything: a name
-already taken gets a number (`chall_extracted (1)`, `report (1).json`).
+Nothing is ever written over:
+- **Scanned before:** a file that is there already, with exactly the same contents, stays as it is, and its
+  line ends with `(there already)`. So ten scans leave one copy.
+- **Name taken:** when something else has the name, a file of yours or one saved from another scan, the new file
+  gets a number. The line says so, and the next actions name the file really saved:
+  `saved: chall.fixed_size (1).png (chall.fixed_size.png is another file)`.
+- **Folders** get their number as a whole (`chall_planes (1)`), so the bit planes of two pictures never mix.
+
+`--save` and `--json` number a taken name too (`chall_extracted (1)`, `report (1).json`), but make a new one in
+every scan.
 
 ## Setting it up
 
@@ -514,7 +522,7 @@ python -m unittest discover -s tests
 start with `sample`, so `python flagscan.py sample samples/base64.txt` shows a check at work. The tests make
 their own fresh copy of the samples and check what flagscan says about each one.
 
-The whole suite has 1,271 tests. It takes about 15 minutes on Windows and 6 in WSL, most of it spent in the
+The whole suite has 1,297 tests. It takes about 15 minutes on Windows and 6 in WSL, most of it spent in the
 outside tools. Without Pillow, the 62 tests that need it are skipped.
 
 [UPDATE.md](UPDATE.md) logs every change since v1.0 and lists the ideas waiting to be built.

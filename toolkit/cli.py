@@ -5,6 +5,7 @@ import os
 import re
 import sys
 from dataclasses import replace
+from pathlib import PurePath
 
 from . import asking, convert, encode, export, links, tools
 from .advisor import RULES
@@ -217,50 +218,162 @@ def _inside(folder, name):
     return os.path.join(folder, os.path.normpath(name))
 
 
+MOST_NAMES = 10_000   # numbers tried before giving up on a name: on Windows 10, nul.png is a device with any number
+
+
+def _first_free(wanted, numbered, fits):
+    """`wanted`, or the first of its numbered names that fits (Step 52). When none does, `wanted` again, and
+    writing there says why it can't be."""
+    names = (numbered(wanted, number) if number else wanted for number in range(MOST_NAMES))
+    return next((name for name in names if fits(name)), wanted)
+
+
+def _holds(path, data):
+    """Whether there is a file at `path` with exactly these bytes."""
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) != len(data):
+            return False
+        with open(path, "rb") as handle:
+            return handle.read() == data
+    except OSError:
+        return False
+
+
+def _folders_of(names):
+    """Every folder these paths go through (a/b/c.txt: a/b and a), in small letters: Windows tells no case apart."""
+    return {str(folder).casefold() for name in names for folder in PurePath(name).parents if folder.name}
+
+
+def _told_apart(findings):
+    """{path inside their folder: bytes} for the files going into one folder. Names that can't be there together
+    on Windows (Flag.txt and flag.txt, or notes and notes/a.txt, on a Linux disk) are told apart by a number, alike
+    in every scan."""
+    wanted = [os.path.normpath(finding.save_as).partition(os.sep)[2] for finding in findings]
+    folders, files = _folders_of(wanted), {}
+    for path, data in zip(wanted, (finding.data.data for finding in findings)):
+        name = _first_free(path, export.numbered, lambda name: name.casefold() not in folders
+                           and files.get(name.casefold(), (name, data))[1] == data)
+        files.setdefault(name.casefold(), (name, data))
+    return dict(files.values())
+
+
+def _can_hold(place, files):
+    """Whether these files ({path inside: bytes}) can go into the folder `place`: it isn't there yet, it has all of
+    them already, or it has some of them and nothing else. So the bit planes of two pictures never mix, and
+    nothing is added to a folder of yours. A link leads somewhere else, so it is never used."""
+    if not os.path.isdir(place) or os.path.islink(place):
+        return not os.path.lexists(place)
+    there = set()
+    for name, data in files.items():
+        if _holds(os.path.join(place, name), data):
+            there.add(name.casefold())
+        elif os.path.lexists(os.path.join(place, name)):
+            return False   # something else has the name: no need to read the rest
+    if len(there) == len(files):
+        return True
+    there |= _folders_of(files)
+    for folder, folders, names in os.walk(place):
+        for path in (os.path.join(folder, name) for name in folders + names):
+            if os.path.relpath(path, place).casefold() not in there or os.path.islink(path):
+                return False
+    return True
+
+
+def _saved_line(text, there, wanted=None, others="is a folder"):
+    """The report's line for something saved, with what there is to say of it in brackets. `there`: how much of it
+    was there already; `wanted`: the name it should have had, when something else has that; `others`: what to say
+    of that when it is a folder."""
+    said = [there] if there else []
+    if wanted is not None:
+        said.append(f"{os.path.basename(wanted)} {others if os.path.isdir(wanted) else 'is another file'}")
+    return Finding(Kind.NOTE, f"{text} ({'; '.join(said)})" if said else text, check="save")
+
+
+def _as_saved(finding, renamed):
+    """The finding, naming a saved file by the name it got: {(the check that made it, the name wanted): that name}.
+    The check's own lines name it (the new data, the next action), and the engine's when it isn't followed."""
+    for (check, wanted), name in renamed.items():
+        if finding.check == "engine" or (finding.check == check and finding.kind in (Kind.DATA, Kind.NEXT)):
+            message = re.sub(rf"(?<!\S){re.escape(wanted)}(?!\S)", lambda match: name, finding.message)
+            finding = replace(finding, message=message)
+    return finding
+
+
 def save_found_files(findings, folder, written=None):
     """Write to disk whatever the checks handed back to save, beside the file being scanned.
 
     Checks never write files themselves; this is the one place that does. Two kinds of finding
-    carry a file. Any other finding marked worth saving (a repaired copy, which is also scanned; a
-    disk image's timeline, which is not) gets a "saved:" note of its own. A saved file (Kind.SAVED, such as a bit-plane picture) is written
-    but not listed one by one: each folder they went into gets a single line instead.
-    `written`, if given, hears {SHA-1 of the bytes: path} for each file written (Step 34's --save
-    doesn't save those again).
+    carry a file. A saved file (Kind.SAVED, such as a bit-plane picture) goes into a folder, and is written
+    but not listed: each folder gets a single line instead. Any other finding marked worth saving (a
+    repaired copy, which is also scanned; a disk image's timeline, which is not) gets a "saved:" note of its own.
+
+    Nothing is written over (Step 52). The same bytes there already, from an earlier scan, are left as they are. A
+    name something else has gets a number, pic.fixed_size (1).png, and the report calls the file by it from there
+    on. A folder is numbered as a whole: see _can_hold.
+
+    `written`, if given, hears {SHA-1 of the bytes: path} for each file saved or there already (Step 34's
+    --save doesn't save those again).
     """
-    kept, saved_in = [], {}
+    kept, sets, renamed = [], {}, {}
+
+    def put(path, data):
+        """Write a file, unless it is there already. Returns whether it was, or None when it can't be written."""
+        try:
+            there = _holds(path, data)
+            if not there:
+                os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+                with open(path, "xb") as handle:   # x: never over a file, even one made a moment ago
+                    handle.write(data)
+        except OSError as problem:
+            kept.append(Finding(Kind.WARNING, f"could not save {path}: {problem.strerror}", check="save"))
+            return None
+        if written is not None:
+            written[hashlib.sha1(data).digest()] = path
+        return there
+
     for finding in findings:
         if finding.kind is Kind.SAVED:
-            destination = _inside(folder, finding.save_as)
-            if destination is None:
+            if _inside(folder, finding.save_as) is None:
                 kept.append(Finding(Kind.WARNING, f"not saved: {finding.save_as} would land outside the folder",
                                     check="save"))
                 continue
-            try:
-                os.makedirs(os.path.dirname(destination) or ".", exist_ok=True)
-                with open(destination, "wb") as handle:
-                    handle.write(finding.data.data)
-                saved_in.setdefault(os.path.dirname(destination), []).append(destination)
-                if written is not None:
-                    written[hashlib.sha1(finding.data.data).digest()] = destination
-            except OSError as problem:
-                kept.append(Finding(Kind.WARNING, f"could not save {destination}: {problem.strerror}", check="save"))
-            continue
-        kept.append(finding)
+            top, in_folder, _ = os.path.normpath(finding.save_as).partition(os.sep)
+            if in_folder:
+                sets.setdefault(top, []).append(finding)
+                continue
+        else:
+            kept.append(finding)
         if finding.save_as and finding.data is not None:
-            destination = os.path.join(folder, os.path.basename(finding.save_as))
-            try:
-                with open(destination, "wb") as handle:
-                    handle.write(finding.data.data)
-                kept.append(Finding(Kind.NOTE, f"saved: {destination}", check="save"))
-                if written is not None:
-                    written[hashlib.sha1(finding.data.data).digest()] = destination
-            except OSError as problem:
-                kept.append(Finding(Kind.WARNING, f"could not save {destination}: {problem.strerror}", check="save"))
-    for where, files in saved_in.items():
-        noun = "picture" if all(name.lower().endswith(PICTURE_ENDINGS) for name in files) else "file"
-        noun += "" if len(files) == 1 else "s"
-        kept.append(Finding(Kind.NOTE, f"saved {len(files)} {noun} in {where or '.'}", check="save"))
-    return kept
+            data, name = finding.data.data, os.path.basename(finding.save_as)
+            wanted = os.path.join(folder, name)
+            path = _first_free(wanted, export.numbered, lambda path: _holds(path, data) or not os.path.lexists(path))
+            there = put(path, data)
+            if there is None:
+                continue
+            if path != wanted:
+                renamed[finding.check, name] = os.path.basename(path)
+                finding.data.rename(os.path.basename(path))
+            kept.append(_saved_line(f"saved: {path}", "there already" if there else "", wanted if path != wanted else None))
+
+    for top, found in sets.items():
+        files, wanted = _told_apart(found), os.path.join(folder, top)
+        place = _first_free(wanted, lambda path, number: f"{path} ({number})", lambda path: _can_hold(path, files))
+        taken = wanted if place != wanted else None
+        if taken is not None:
+            renamed[found[0].check, top] = os.path.basename(place)
+        saved_in = {}   # {folder: whether each of its files was there already}
+        for name, data in files.items():
+            there = put(os.path.join(place, name), data)
+            if there is not None:
+                saved_in.setdefault(os.path.dirname(os.path.join(place, name)), {})[name] = there
+        for where, names in saved_in.items():
+            noun = "picture" if all(name.lower().endswith(PICTURE_ENDINGS) for name in names) else "file"
+            count = sum(names.values())
+            there = "there already" if count == len(names) else f"{count:,} there already" if count else ""
+            kept.append(_saved_line(f"saved {len(names):,} {noun}{'' if len(names) == 1 else 's'} in {where}", there,
+                                    taken, "holds other files"))
+            taken = None   # said once, on the first line
+    return [_as_saved(finding, renamed) for finding in kept] if renamed else kept
 
 
 def run_converter(args):

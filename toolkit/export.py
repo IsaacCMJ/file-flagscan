@@ -68,7 +68,8 @@ def safe_parts(name):
     return parts or ["_"]
 
 
-def _numbered(path, number):
+def numbered(path, number):
+    """`path` with a number before its ending: flag (1).txt."""
     stem, extension = os.path.splitext(path)
     return f"{stem} ({number}){extension}"
 
@@ -140,7 +141,7 @@ class Saver:
         number, wanted = 0, path
         while os.path.normcase(path).lower() in self.used or os.path.exists(path):
             number += 1
-            path = _numbered(wanted, number)
+            path = numbered(wanted, number)
         self.used.add(os.path.normcase(path).lower())
         return path
 

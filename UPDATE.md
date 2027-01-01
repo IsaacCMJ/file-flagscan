@@ -27,6 +27,7 @@ its own, with its own branch and pull request; when one is built, its lines move
 | 49b. Fewer clue tries in the tests | The tests that scan every sample together make 5 tries in the clue round, not 100 or 500: a full test run starts steghide 146 times instead of 656 |
 | 51. Nearness scoring | The clues of the other files are tried best bet first: signs that a file helps to open another (it names it, their names match, they share a folder) are worth points. The report says what spoke for a clue, and which files are nearest to a picture or a locked zip that stays closed |
 | 25b. Tool folders are removed | On Windows, every run of an outside tool in WSL left an empty folder in the temp folder (51 in a scan of four samples); now none stays |
+| 52. Saved files never replace others | What a scan saves beside a file (a repaired copy, steghide's file, bit planes, a disk's deleted files) was written over whatever had that name, a file of yours included. Now a taken name gets a number, and a copy that is there already stays |
 
 ### Step 36: faster disk images
 
@@ -270,6 +271,27 @@ its own, with its own branch and pull request; when one is built, its lines move
   run of a tool, which itself takes about 400. The report is the same.
 - The empty folders left by earlier versions stay until you delete them. They are in `%TEMP%`, and their names
   start with `flagscan-tool-`.
+
+### Step 52: saved files never replace others
+
+- Every scan saves some results beside the file it scans: a repaired copy, the file steghide pulled out, a
+  thumbnail, the bit planes, a disk's deleted files and timeline. Each went under a name made from the scanned
+  file's, over whatever had that name. So a file of your own called `pic.fixed_size.png` was gone after a scan of
+  `pic.png`, and two results of one run could replace each other: `a/pic.png` and `b/pic.png` in a zip left one
+  repaired copy, and scanning `photo.png` and `photo.bmp` left one set of bit planes.
+- Now a name that something else has gets a number, and the line says why:
+  `saved: pic.fixed_size (1).png (pic.fixed_size.png is another file)`. The copy goes by that name in the rest of
+  the report too: in the next actions, its own block, and the `--json` report.
+- A file that is there already, byte for byte, isn't written again, and its line ends with `(there already)`. So
+  scanning a file ten times still leaves one copy.
+- A folder (bit planes, a disk's deleted files) is numbered as a whole. It is used again only when it holds all
+  of the files to save, or nothing but some of them, so two pictures never share one, and nothing is added to a
+  folder of yours.
+- Two deleted files that Windows can't keep side by side, such as `Flag.txt` and `flag.txt`, or `notes` and a file
+  in a folder called `notes`, are both saved, one with a number. One of them was lost before.
+- A link with the name isn't followed. A challenge's archive can hold a link that leads to a file of yours, and
+  saving wrote through it.
+- `--save`, `--json` and the converters already numbered their names, and don't change.
 
 ## Next
 
