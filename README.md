@@ -29,7 +29,7 @@ tools: steghide, zsteg, pngcheck, exiftool, binwalk, mmls, fls, icat, tshark (WS
   Strings: skipped: the file is text, which Decode reads whole
   Base64 Decode: flag found
   Base32 Decode: not base32
-  ... 12 more lines: the other decoders, Dumps and XOR
+  ... 13 more lines: the other decoders, UTF-16, Dumps and XOR
   Hidden files: nothing spotted
   ExifTool: no metadata
   Binwalk: nothing found
@@ -60,7 +60,8 @@ tools: steghide, zsteg, pngcheck, exiftool, binwalk, mmls, fls, icat, tshark (WS
    is pointed out.
 2. **The checks for that type run in order.** Each one prints a line when it finishes (`Name: outcome`), so
    "checked, nothing there" never looks like "never tried". Which checks run, and in what order, is a list in
-   `flagscan.toml` called a *profile*: `quick`, unless you ask for `full`.
+   `flagscan.toml` called a *profile*: the usual one, unless you ask for a brief scan (`--brief`) or a
+   detailed one (`--detailed`).
 3. **Whatever turns up inside is scanned the same way**, in its own block. That includes:
    - a file from a zip;
    - decoded data;
@@ -79,7 +80,7 @@ installs it. A check that crashes shows `crashed (see below)` with the error, an
 
 ### Text and encodings
 
-- **Flags in plain sight**, in the raw bytes of any file.
+- **Flags in plain sight**, in the raw bytes of any file, and in a UTF-16 text file read as text.
 - **Strings**: readable text pulled out of a binary file (plain and UTF-16), then run through the decoders.
 - **Decoders**:
   - base64, base32, hex and binary;
@@ -87,7 +88,8 @@ installs it. A check that crashes shows `crashed (see below)` with the error, an
   - URL encoding (`%41`) and Morse;
   - reversed text;
   - Caesar and ROT13 (all 25 shifts), ROT47 and Atbash;
-  - XOR: every 1-byte key, and keys worked out from the flag's known start.
+  - XOR: every 1-byte key, and keys worked out from the flag's known start;
+  - UTF-16 text in what they decode (a PDF's text in hex, PowerShell's `-EncodedCommand`), read as text.
 
   Layers are followed up to 6 deep (base64 of hex of ...). Readable messages that aren't flags are shown too.
 - **XOR on a whole file** of up to 64 KB.
@@ -109,11 +111,15 @@ installs it. A check that crashes shows `crashed (see below)` with the error, an
 - **Wrong extension**: a name that says one type while the content is another.
 - **Broken header**: a PNG or JPEG whose first bytes were overwritten is repaired, saved and scanned.
 - **Hidden files**: files inside other files, and data added after a file's official end, carved out and
-  scanned. A carved PNG, JPEG or zip stops where it really ends. A photo's own thumbnail is saved apart,
-  because an edited photo can keep its old thumbnail.
+  scanned. A carved PNG, JPEG, GIF, zip, gzip, bzip2, xz, tar, 7-Zip, Linux program (ELF) or SQLite database
+  stops where it really ends (a gzip has no end marker, so it is unpacked to find it; a damaged one stops
+  where unpacking stopped, and a GIF, program or database where its own lengths stop adding up). A photo's
+  own thumbnail is saved apart, because an edited photo can keep its old thumbnail.
 - **Archives**: zip, gzip, bzip2, xz and tar, opened in memory, archives inside archives too. A
   password-protected zip is reported, never guessed at.
-- **binwalk**, for the kinds of hidden file flagscan doesn't know itself (file systems and more).
+- **binwalk**, for the kinds of hidden file flagscan doesn't know itself (file systems and more). binwalk
+  and exiftool take longer to start than to read a small file, so the files waiting in one scan (a disk
+  image's files, an archive's members) share their runs, up to 100 at a time.
 
 ### Pictures
 
@@ -128,7 +134,7 @@ installs it. A check that crashes shows `crashed (see below)` with the error, an
 - **Pixel bits (LSB)**, in PNG and BMP:
   - the last bit of every colour value;
   - then the lowest 1 to 4 bits, in every channel order;
-  - with `--profile full`, 7 more reading directions and zsteg's thousands of readings.
+  - with `--detailed`, 7 more reading directions and zsteg's thousands of readings.
 - **Bit planes**: all 8 planes of every colour, saved as pictures as Stegsolve shows them. The ones that look
   drawn on are pointed out.
 - **steghide**, on JPEG, BMP and WAV, tried with:
@@ -169,7 +175,7 @@ It doesn't:
 - draw a sound's spectrogram;
 - take programs apart.
 
-Ideas waiting to be built are in the Backlog in `PLAN.md`.
+What changed since v1.0, and the ideas waiting to be built, are in [UPDATE.md](UPDATE.md).
 
 ## Commands
 
@@ -210,7 +216,8 @@ Next file or text (an empty line stops):
 
 | Option | What it does |
 |---|---|
-| `--profile full` | also runs the slow checks: pixel bits in 7 more directions, and zsteg |
+| `--brief` | a first look in seconds: flagscan's own quick checks, no outside program (one named, as in `--brief --steghide`, still runs), and smaller limits: 5 files inside followed, 100 strings decoded, 50 things examined. Over the samples it took 4 seconds where the usual scan took 4 minutes, and missed only what outside programs find |
+| `--detailed` | everything, as deep as it goes: the slow checks too (pixel bits in 7 more directions, and zsteg), every file inside followed, up to 1,000 things examined, and 10 minutes for each outside program. The same as `--profile full`. It can take a long time |
 | `--quiet`, `-q` | shows only the findings, not each step |
 | `--passphrase sunset` | also tries this steghide passphrase; give it again for more |
 | `--save` | keeps every file found inside, at any depth, in a folder beside the file (`chall_extracted` for `chall.zip`) |
@@ -311,7 +318,7 @@ python -m pip install pillow
 | Tool | Used on | Install in Ubuntu |
 |---|---|---|
 | steghide | JPEG, BMP, WAV | `sudo apt install steghide` |
-| zsteg | PNG, BMP (`--profile full`) | `sudo apt install ruby`, then `sudo gem install zsteg` |
+| zsteg | PNG, BMP (`--detailed`) | `sudo apt install ruby`, then `sudo gem install zsteg` |
 | pngcheck | PNG | `sudo apt install pngcheck` |
 | exiftool | every file | `sudo apt install libimage-exiftool-perl` |
 | binwalk | every file | `sudo apt install binwalk` |
@@ -319,7 +326,8 @@ python -m pip install pillow
 | tshark | network captures | `sudo apt install tshark` |
 
 From Windows the tools cost time. Measured from Windows:
-- exiftool and binwalk together: about 2 seconds a file;
+- exiftool and binwalk together: about 2 seconds a file, less for the files inside a file, which share
+  their runs;
 - tshark: about 15 seconds a capture;
 - zsteg: 2 to 21 seconds a picture.
 
@@ -353,7 +361,7 @@ Everything flagscan decides by itself is plain text in `flagscan.toml`, so chang
 explains each setting beside it.
 
 - **`[sequence.default]`, the profiles**: each profile is a list of checks, in the order they run.
-  - `quick` is used unless the command says `--profile full`.
+  - `quick` is used unless the command says `--brief` (the `brief` list) or `--detailed` (the `full` list).
   - A line of your own, such as `mine = ["file_type", "flag_search", "decode"]`, is used with `--profile mine`.
   - A file type can have lists of its own, under `[sequence.png]` for example.
 - **`[limits]`**, which include:
@@ -362,6 +370,7 @@ explains each setting beside it.
   - the longest chain of decodings (6);
   - how long one outside tool may run (120 seconds);
   - how many files from a disk image or a capture are scanned.
+- **`[limits.brief]` and `[limits.full]`**: a profile's own limits, put on top of `[limits]` for its scans.
 - **`[next_actions]`**: the advice for each file type, where `{file}` stands for the file's name.
 
 ## Samples and tests
@@ -375,7 +384,7 @@ python -m unittest discover -s tests
 start with `sample`, so `python flagscan.py sample samples/base64.txt` shows a check at work. The tests make
 their own fresh copy of the samples and check what flagscan says about each one.
 
-The whole suite has 941 tests. It takes about 15 minutes on Windows and 8 in WSL, most of it spent in the
-outside tools. Without Pillow, the 60 tests that need it are skipped.
+The whole suite has 1,120 tests. It takes about 12 minutes on Windows and 6 in WSL, most of it spent in the
+outside tools. Without Pillow, the 62 tests that need it are skipped.
 
-`PLAN.md` holds the plan: every step, every decision and why, and the Backlog of ideas.
+[UPDATE.md](UPDATE.md) logs every change since v1.0 and lists the ideas waiting to be built.

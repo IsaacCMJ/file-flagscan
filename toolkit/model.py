@@ -1,5 +1,5 @@
 """The two shapes everything passes around: what is being examined, and what was found."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
 
@@ -23,6 +23,9 @@ class Target:
     depth: int = 0      # 0 for a file you passed in, 1 for something found inside it, and so on
     checks_run: tuple = ()   # filled in by the engine: the names of the checks that ran on it
     skip_checks: tuple = ()  # checks that must not run on it, because whatever made it already did their work
+    prepared: dict = field(default_factory=dict, compare=False, repr=False)   # answers a check got for it while
+                             # running on another target, {check name: answer}, used when that check runs on it (since
+                             # Step 45: binwalk reads the files waiting in a scan together)
 
 
 @dataclass
@@ -33,6 +36,9 @@ class Context:
     passphrases: tuple = ()   # passphrases typed with --passphrase, in the order typed (since Step 26)
     found: tuple = ()         # what earlier checks found in this scan, oldest first, as (the Target it was found
                               # in, the Finding) pairs; the engine fills it in for each check (since Step 26b)
+    waiting: object = None    # in a scan, a function giving the targets waiting in its queue that this same check
+                              # will run on too, oldest first, so a check can do their work along with this one's;
+                              # None outside a scan (since Step 45)
 
 
 @dataclass

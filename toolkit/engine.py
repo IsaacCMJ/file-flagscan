@@ -15,10 +15,16 @@ What came before: each check is told, in its context's `found`, what the scan ha
 in the things examined before this one, and in this one by the checks that ran before it. So a
 check can build on earlier finds (steghide tries passphrases spotted in a comment) without
 calling another check. A new scan starts with nothing found.
+
+What comes next (Step 45): each check's context also offers `waiting`, a function giving the targets
+waiting in the queue that the same check will run on too (by their file type's list, the check's file
+types and their skip_checks), so a check that runs an outside program can read them in the same run
+(binwalk takes longer to start than to read a small file). Each target's type is worked out once.
 """
 import hashlib
 from collections import deque
 from dataclasses import replace
+from functools import partial
 
 from .advisor import advise
 from .checks import default_title
@@ -50,11 +56,23 @@ def sequence_for(type_key, profile, config):
     return sequences.get(type_key, {}).get(profile, default[profile])
 
 
+def profile_limits(config, profile):
+    """The config for a scan with `profile` (Step 38): the [limits] table with the profile's own one on top
+    ([limits.brief] for --brief, [limits.full] for --detailed), and no profile's table left in it, so a
+    check reads its limits as before. A copy: `config` isn't changed."""
+    limits = config.get("limits", {})
+    own = limits.get(profile)
+    plain = {key: value for key, value in limits.items() if not isinstance(value, dict)}
+    return {**config, "limits": {**plain, **(own if isinstance(own, dict) else {})}}
+
+
 def choose_tools(config, profile, checks, picked):
     """The config for a scan told which outside tools to use (Step 34b). `picked` holds names from
     tools.CHOICES: the tools named (--binwalk --zsteg), or none for --no-tools. Each list of `profile`
     leaves out every check that needs a program not picked, and takes in each check of a tool picked that
-    it doesn't list (zsteg in a quick scan), where the full profile has it. A copy: `config` isn't changed."""
+    it doesn't list (zsteg in a quick scan), where the full profile has it, with the checks it `uses`
+    (Step 38b: --brief --steghide brings passphrase_clues, whose clues steghide tries). A copy: `config`
+    isn't changed."""
     allowed = {program for choice in picked for program in CHOICES[choice]}
 
     def programs(name):
@@ -64,6 +82,8 @@ def choose_tools(config, profile, checks, picked):
         return all(program in allowed for program in programs(name))
 
     wanted = [name for name in checks if programs(name) and runs(name)]
+    # each with the checks it builds on just before it, each once (Step 38b)
+    wanted = list(dict.fromkeys(used for name in wanted for used in (*checks[name].uses, name) if runs(used)))
     sequences = {key: dict(lists) for key, lists in config.get("sequence", {}).items()}
     default = sequences.get("default", {})
     for lists in sequences.values():
@@ -122,13 +142,14 @@ def outcome(found):
     return "nothing spotted"
 
 
-def run_checks(target, names, checks, context, type_key=None, progress=None, earlier=()):
+def run_checks(target, names, checks, context, type_key=None, progress=None, earlier=(), waiting=None):
     """Run the named checks on one target, in order. A check that crashes becomes a warning.
 
     A check that declares file types is skipped for any other type, so one list can serve every file.
     Each check that runs leaves step lines; they are passed to `progress.step` as soon as it finishes.
     Each check's context says what was found before it: `earlier` ((target, finding) pairs from the
-    things examined before this one), then what the checks before it found here.
+    things examined before this one), then what the checks before it found here. `waiting`, if given, is
+    the scan's waiting(name): each check's context has it as `waiting`, for that check (Step 45).
     """
     findings, ran = [], []
     earlier = tuple(earlier)
@@ -146,7 +167,8 @@ def run_checks(target, names, checks, context, type_key=None, progress=None, ear
                 progress.step(target, steps[0])
             continue
         try:
-            told = replace(context, found=earlier + tuple((target, finding) for finding in findings))
+            told = replace(context, found=earlier + tuple((target, finding) for finding in findings),
+                           waiting=None if waiting is None else partial(waiting, name))
             found = list(checks[name].run(target, told))
             ran.append(name)
             steps = [finding for finding in found if finding.kind is Kind.STEP]
@@ -177,14 +199,28 @@ def scan(first, context, checks, profile="quick", progress=None):
     seen = {hashlib.sha1(first.data).digest()}
     examined = 0
     found_so_far = []   # (target, finding) for everything found in this scan so far, told to later checks
+    kinds = {}   # the type of a target waiting in the queue, by its id, once a check has asked (Step 45)
+
+    def kind_of(target):
+        if id(target) not in kinds:
+            kinds[id(target)] = identify(target.data)[0]
+        return kinds[id(target)]
+
+    def waiting(name):
+        """The targets waiting in the queue that the check `name` will run on too, oldest first (Step 45)."""
+        types = checks[name].types
+        return tuple(other for other in queue if name not in other.skip_checks
+                     and (not types or kind_of(other) in types)
+                     and name in sequence_for(kind_of(other), profile, context.config))
+
     while queue:
         target = queue.popleft()
         examined += 1
         if progress is not None:
             progress.begin(target)
-        type_key, _ = identify(target.data)
+        type_key = kinds.pop(id(target)) if id(target) in kinds else identify(target.data)[0]
         findings = run_checks(target, sequence_for(type_key, profile, context.config), checks, context, type_key,
-                              progress, found_so_far)
+                              progress, found_so_far, waiting)
         found_so_far += [(target, finding) for finding in findings]
         for finding in list(findings):
             child = finding.data if finding.kind is Kind.DATA else None

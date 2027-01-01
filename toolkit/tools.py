@@ -21,6 +21,9 @@ A program that isn't installed gives a result saying so, and the check reports "
 install command. A missing, failing or hanging program never stops a scan.
 A scan can be told to use none of them (--no-tools) or only some (--binwalk --zsteg): CHOICES below
 names the programs each option stands for, and the engine leaves the other checks out (Step 34b).
+Files that share a run (Steps 45 and 46): binwalk and exiftool take longer to start than to read a
+small file, so a check can read the files waiting in its scan in one run of its program (shared below),
+and each one's part of the answer waits on it until the check runs on it.
 """
 import functools
 import hashlib
@@ -203,6 +206,60 @@ def _collect(folder, given):
                 with open(path, "rb") as handle:
                     written[relative] = handle.read()
     return written
+
+
+# Files that share one run (Steps 45 and 46)
+SHARE_MOST = 100                 # the most files one shared run reads
+SHARE_BYTES = 16 * 1024 * 1024   # and the most bytes in all: a bigger file runs alone
+ALONE = "run alone"              # what waits on a target whose shared run wasn't used: a run of its own
+
+
+def shared(name, target, context, alone, together, leave=()):
+    """The answer of the program behind the check `name` for `target`, read along with the files waiting in its
+    scan where they can share one run (Steps 45 and 46). Its part of an earlier shared run, if one waits on it
+    (target.prepared); else one run on it and the targets waiting in the scan that the same check will run on too
+    (context.waiting), whose parts then wait on them; else a run of its own.
+      alone(target): the program's Result for that target alone.
+      together(targets): one run on all of them, as a Result for each, in order, each just what a run on that
+        target alone gives; or None when the run can't stand for a run on each. Its targets then run alone, and
+        aren't shared again.
+      leave: skip_checks marking a target the check won't run its program on (binwalk on a piece of a file it
+        has already read)."""
+    ready = target.prepared.pop(name, None)
+    if isinstance(ready, Result):
+        return ready
+    others = [] if ready == ALONE else sharing(name, target, context, leave)
+    if others:
+        parts = together([target, *others])
+        for number, other in enumerate(others, 1):
+            other.prepared[name] = parts[number] if parts else ALONE
+        if parts:
+            return parts[0]
+    return alone(target)
+
+
+def sharing(name, target, context, leave=()):
+    """The targets waiting in the scan that can share `target`'s run, oldest first: those the check `name` will run
+    its program on too with nothing waiting on them, while the run holds at most SHARE_MOST files and SHARE_BYTES
+    in all. Outside a scan, or for a target bigger than that, none."""
+    if context.waiting is None or len(target.data) > SHARE_BYTES:
+        return []
+    others, total = [], len(target.data)
+    for other in context.waiting():
+        if len(others) + 1 >= SHARE_MOST:
+            break
+        if (name in other.prepared or any(skip in other.skip_checks for skip in leave)
+                or total + len(other.data) > SHARE_BYTES):
+            continue   # one with an answer waiting, one the check won't run its program on, or too big to fit
+        others.append(other)
+        total += len(other.data)
+    return others
+
+
+def copies(targets, first="in.bin"):
+    """{file name: bytes} for a shared run: the first target as `first`, the name a run on it alone gives its copy,
+    then 1.bin, 2.bin... Every name ends in .bin, as exiftool takes a name's ending as a hint of what the file is."""
+    return {first if number == 0 else f"{number}.bin": target.data for number, target in enumerate(targets)}
 
 
 WSL_SPARE = 64 * 1024 * 1024   # room to leave free in WSL's /tmp (which WSL keeps in memory) beside a place

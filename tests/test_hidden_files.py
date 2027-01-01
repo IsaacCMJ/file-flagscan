@@ -1,13 +1,23 @@
 """Tests for Step 16: files inside files, and data after a file's official end. Since Step 36, a
 piece cut out stops where its file ends (PNG, JPEG, zip), and on a disk image the files the disk
-image check scans aren't cut out again."""
+image check scans aren't cut out again; since Step 37, an archive piece stops where the archive
+ends, or where unpacking stopped."""
+import bz2
+import gzip
+import io
+import lzma
+import sqlite3
+import struct
 import tempfile
 import unittest
 import zipfile
+import zlib
 from pathlib import Path
+from unittest import mock
 
 import make_samples
 from tests.helpers import blocks, run, sample
+from tests.test_archives import flags_in
 from toolkit.checks import hidden_files as hidden
 from toolkit.checks import load_checks
 from toolkit.model import Context, Finding, Kind, Target
@@ -151,7 +161,7 @@ class PieceEnds(unittest.TestCase):
         big = make_samples.png_bytes(extra=make_samples.text_chunk(b"Comment", b"x" * 1_500_000))   # past the first megabyte
         data = make_samples.unreadable(10) + big + make_samples.unreadable(100)
         self.assertEqual(hidden.piece(data, 10, "png"), big)
-        self.assertEqual(hidden.piece(data, 10, "gif"), data[10:], "a kind without an end of its own")
+        self.assertEqual(hidden.piece(data, 10, "rar"), data[10:], "a kind without an end of its own")
 
     def test_a_zip_cut_from_a_big_file_can_be_opened(self):
         # Python can't open a zip followed by more than 64 KB: cut to the end of the file, this one
@@ -164,6 +174,266 @@ class PieceEnds(unittest.TestCase):
             _, out, _ = run("sample", path)
         self.assertIn("[+] sample{cut_where_the_zip_ends}", out)
         self.assertNotIn("can't be opened", out)
+
+
+class ArchivePieceEnds(unittest.TestCase):
+    """An archive piece stops where the archive ends (Step 37). A gzip has no end marker, so it is
+    unpacked to find it; one whose end isn't found stops where unpacking stopped (Isaac's choice)."""
+
+    NOTE = b"a note squeezed for Step 37\n" * 40
+
+    def test_a_gzip_stops_where_it_ends(self):
+        packed = gzip.compress(self.NOTE, mtime=0)
+        self.assertEqual(pieces(make_samples.unreadable(100) + packed + make_samples.unreadable(5000)), [packed])
+
+    def test_done_when_the_sample_is_cut_out_as_its_gzip(self):
+        # Step 37's "done when": a gzip carved out of other data is exactly that gzip
+        self.assertEqual(pieces(Path(sample("gzip_inside.dat")).read_bytes()), [make_samples.GZIP_INSIDE])
+        _, out, _ = run("sample", sample("gzip_inside.dat"), "--no-tools")
+        self.assertEqual(flags_in(blocks(out)["gzip_inside_0x12c"]), ["sample{gzip_cut_where_it_ends}"])
+
+    def test_a_gzip_of_two_members_ends_after_the_first(self):
+        # each member has its own signature, so the second is a piece of its own
+        first, second = gzip.compress(b"first\n", mtime=0), gzip.compress(b"second\n", mtime=0)
+        data = make_samples.unreadable(100) + first + second + make_samples.unreadable(50)
+        self.assertEqual(pieces(data), [first, second])
+
+    def test_a_7z_stops_where_it_ends(self):
+        # its first 32 bytes say where its last header starts (20 bytes on) and how long it is (10 bytes)
+        seven = (b"7z\xbc\xaf\x27\x1c\x00\x04" + bytes(4) + struct.pack("<QQ", 20, 10) + bytes(4)
+                 + make_samples.unreadable(30))
+        self.assertEqual(pieces(make_samples.unreadable(100) + seven + make_samples.unreadable(300)), [seven])
+        self.assertEqual(pieces(make_samples.unreadable(100) + seven[:40]), [seven[:40]],
+                         "its last header would be past the end of the data: to the end, where reading stopped")
+
+    def test_a_damaged_gzip_stops_where_unpacking_stopped(self):
+        packed = gzip.compress(self.NOTE, mtime=0)
+        broken = packed[:10] + b"\x07" + packed[11:]   # its first block says it is of a type that doesn't exist
+        self.assertEqual(pieces(make_samples.unreadable(100) + broken + make_samples.unreadable(500)), [broken[:11]],
+                         "just after the byte where the damage showed")
+
+    def test_a_gzip_whose_checksum_is_wrong_keeps_its_length(self):
+        packed = gzip.compress(self.NOTE, mtime=0)
+        edited = packed[:-8] + bytes(4) + packed[-4:]   # its CRC32, then the 4 bytes of its length
+        self.assertEqual(pieces(make_samples.unreadable(100) + edited + make_samples.unreadable(500)), [edited])
+
+    def test_a_gzip_cut_short_runs_to_the_end(self):
+        packed = gzip.compress(self.NOTE, mtime=0)[:-10]
+        self.assertEqual(pieces(make_samples.unreadable(100) + packed), [packed])
+
+    def test_a_gzip_that_unpacks_to_too_much_stops_where_the_limit_was_met(self):
+        bomb = gzip.compress(bytes(3 << 20), mtime=0)   # 3 MB of zeros, a few KB packed
+        with mock.patch.object(hidden, "UNPACK_FOR_END", 1 << 20):
+            [cut] = pieces(make_samples.unreadable(100) + bomb + make_samples.unreadable(50))
+        self.assertTrue(bomb.startswith(cut) and len(cut) < len(bomb))
+        self.assertGreater(len(zlib.decompressobj(31).decompress(cut)), 1 << 20, "more than the limit came out")
+
+    def test_a_chance_signature_in_random_data_is_cut_short(self):
+        # gzip's 4 signature bytes turn up by chance in big random or compressed data: unpacking what
+        # follows them fails within a few bytes, so the piece is that small, not the rest of the file
+        data = make_samples.unreadable(100) + b"\x1f\x8b\x08\x00" + make_samples.unreadable(100000)
+        [cut] = pieces(data)
+        self.assertLess(len(cut), 1000)
+
+    def test_the_captures_broken_gzip(self):
+        # the gzip downloaded in capture_traffic.pcapng is broken up by packet headers: unpacking it
+        # stops at its checksum, 33 bytes in, so the piece is 37 bytes, not the 15,273 to the end
+        data = Path(sample("capture_traffic.pcapng")).read_bytes()
+        self.assertEqual(len(hidden.piece(data, 0x737, "gz")), 37)
+
+    def test_bzip2_and_xz(self):
+        for name, packed, make in (("bz2", bz2.compress(self.NOTE), bz2.BZ2Decompressor),
+                                   ("xz", lzma.compress(self.NOTE), lzma.LZMADecompressor)):
+            with self.subTest(name=name):
+                data = make_samples.unreadable(10) + packed + make_samples.unreadable(300)
+                self.assertEqual(hidden.piece(data, 10, name), packed)
+                self.assertEqual(hidden.stream_stop(packed[:-3], make), len(packed) - 3, "cut short: to the end")
+                broken = bytearray(packed)
+                broken[len(broken) // 2] ^= 0xFF
+                self.assertLess(hidden.stream_stop(bytes(broken) + make_samples.unreadable(5000), make), len(packed) + 5000)
+
+    def test_a_tar_stops_after_its_last_member(self):
+        tar = make_samples.tar_bytes({"note.txt": b"a note\n"})
+        self.assertEqual(hidden.piece(b"x" * 7 + tar + b"more", 7, "tar"), tar[:1024],
+                         "one header block and one data block: GNU tar reads it without the zeros after them")
+        self.assertEqual(len(hidden.piece(b"x" * 7 + b"\x01" * 600, 7, "tar")), 512,
+                         "a first header that can't be read: its block")
+
+    def test_other_kinds_still_run_to_the_end(self):
+        data = b"x" * 7 + b"Rar!\x1a\x07\x00" + make_samples.unreadable(300)   # a GIF stopped in Step 41, an ELF in 42
+        self.assertEqual(hidden.piece(data, 7, "rar"), data[7:])
+
+
+def gif_bytes(pictures=1, comment=b"", local=False):
+    """A GIF of 1 x 1 pixel built by hand (Step 41): a 2-colour table, a comment in sub-blocks of up to
+    255 bytes, and for each picture a timing block, then the picture, with a colour table of its own
+    when `local`."""
+    out = b"GIF89a" + struct.pack("<HHBBB", 1, 1, 0x80, 0, 0) + b"\x00\x00\x00\xff\xff\xff"
+    if comment:
+        parts = [comment[at:at + 255] for at in range(0, len(comment), 255)]
+        out += b"\x21\xfe" + b"".join(bytes([len(part)]) + part for part in parts) + b"\x00"
+    for _ in range(pictures):
+        out += b"\x21\xf9\x04\x00\x0a\x00\x00\x00"   # 0.1 s a picture
+        out += b"\x2c" + struct.pack("<HHHHB", 0, 0, 1, 1, 0x80 if local else 0)
+        out += (b"\xff\x00\x00\x00\xff\x00" if local else b"") + b"\x02\x02\x44\x01\x00"   # its one pixel
+    return out + b"\x3b"
+
+
+class GifPieceEnds(unittest.TestCase):
+    """A GIF piece stops after its trailer, found by walking its blocks, or just after the byte where its
+    blocks stopped adding up (Step 41). Before, it ran to the end of the file it was cut from: on the 210
+    MB test disk, three pieces cut at "GIF87a" and "GIF89a" in documentation, of 155 MB each."""
+
+    def test_a_gif_stops_at_its_end(self):
+        for gif in (gif_bytes(), gif_bytes(pictures=3, comment=b"a comment", local=True),
+                    gif_bytes(comment=b"x" * 1000)):
+            with self.subTest(size=len(gif)):
+                self.assertEqual(hidden.gif_end(gif + make_samples.unreadable(300)), len(gif))
+                self.assertEqual(pieces(make_samples.unreadable(100) + gif + make_samples.unreadable(300)), [gif])
+
+    def test_a_gif_python_draws(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow isn't installed")
+        frames = [Image.new("RGB", (30, 20), colour) for colour in ("red", "green", "blue")]
+        saved = io.BytesIO()
+        frames[0].save(saved, "GIF", save_all=True, append_images=frames[1:], loop=0, comment=b"made by Pillow")
+        gif = saved.getvalue()
+        self.assertEqual(Image.open(io.BytesIO(gif)).n_frames, 3)
+        self.assertEqual(hidden.piece(b"x" * 9 + gif + b"\x00" * 500, 9, "gif"), gif)
+
+    def test_the_gif_built_by_hand_opens(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow isn't installed")
+        with Image.open(io.BytesIO(gif_bytes(pictures=2, local=True))) as picture:
+            self.assertEqual((picture.size, picture.n_frames), ((1, 1), 2))
+
+    def test_a_big_gif_is_looked_through_a_step_at_a_time(self):
+        gif = gif_bytes(comment=b"y" * 1_500_000)   # past the first megabyte
+        self.assertEqual(hidden.piece(make_samples.unreadable(10) + gif + make_samples.unreadable(100), 10, "gif"), gif)
+
+    def test_a_cut_short_gif_runs_to_the_end(self):
+        gif = gif_bytes(pictures=2)
+        for short in (gif[:-1], gif[:20], gif[:8]):   # no trailer; in the middle of a block; in the header
+            with self.subTest(size=len(short)):
+                self.assertIsNone(hidden.gif_end(short))
+                self.assertEqual(hidden.gif_walk(short), (len(short), "short"))
+                self.assertEqual(hidden.piece(b"x" * 5 + short, 5, "gif"), short)
+
+    def test_a_broken_gif_stops_where_its_blocks_stop_adding_up(self):
+        gif = gif_bytes(pictures=2)
+        broken = gif[:19] + b"\x99" + gif[20:]   # no block starts with 99 (the first comes after the colour table)
+        self.assertIsNone(hidden.gif_end(broken))
+        self.assertEqual(hidden.piece(b"x" * 5 + broken + make_samples.unreadable(300), 5, "gif"), broken[:20])
+        self.assertIsNone(hidden.gif_end(b"GIF90a" + gif[6:]), "not a GIF")
+
+    def test_text_that_mentions_gif89a_gives_a_small_piece(self):
+        # what binwalk took for GIFs on the test disk: "GIF89a" in documentation
+        text = b"<li>Added support for GIF89a)\n<li>Added the ability to read files " * 2000
+        at = text.index(b"GIF89a")
+        self.assertEqual(hidden.gif_walk(text[at:]), (14, "broken"))
+        self.assertEqual(hidden.piece(text, at, "gif"), text[at:at + 14])
+
+    def test_the_block_shows_just_the_gif(self):
+        gif = gif_bytes(comment=b"made by hand")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "holds_a_gif.dat"
+            path.write_bytes(make_samples.unreadable(300) + gif + make_samples.unreadable(5000))
+            _, out, _ = run("sample", path, "--no-tools")
+        self.assertTrue(blocks(out)["holds_a_gif_0x12c.gif"].startswith(f"[holds_a_gif_0x12c.gif] {len(gif)} bytes"))
+
+
+def elf_bytes(wide=True, little=True):
+    """A small ELF built by hand (Step 42): its header, one segment, and four sections (the empty one,
+    code, one that takes no room in the file, and the section names), the table of sections last."""
+    order = "<" if little else ">"
+    code, names = b"\x90" * 40, b"\x00.text\x00.bss\x00.shstrtab\x00"
+    header_size, segment_size, section_size = (64, 56, 64) if wide else (52, 32, 40)
+    code_at = header_size + segment_size
+    names_at = code_at + len(code)
+    table_at = names_at + len(names)
+    ident = b"\x7fELF" + bytes([2 if wide else 1, 1 if little else 2, 1]) + bytes(9)
+    if wide:
+        header = ident + struct.pack(order + "HHIQQQIHHHHHH", 2, 62, 1, 0x401000, header_size, table_at, 0,
+                                     header_size, segment_size, 1, section_size, 4, 3)
+        segment = struct.pack(order + "IIQQQQQQ", 1, 5, code_at, 0x401000, 0x401000, len(code), len(code), 0x1000)
+        def section(name, kind, offset, size):
+            return struct.pack(order + "IIQQQQIIQQ", name, kind, 0, 0, offset, size, 0, 0, 1, 0)
+    else:
+        header = ident + struct.pack(order + "HHIIIIIHHHHHH", 2, 3, 1, 0x8049000, header_size, table_at, 0,
+                                     header_size, segment_size, 1, section_size, 4, 3)
+        segment = struct.pack(order + "IIIIIIII", 1, code_at, 0x8049000, 0x8049000, len(code), len(code), 5, 0x1000)
+        def section(name, kind, offset, size):
+            return struct.pack(order + "IIIIIIIIII", name, kind, 0, 0, offset, size, 0, 0, 1, 0)
+    sections = (section(0, 0, 0, 0) + section(1, 1, code_at, len(code))
+                + section(7, 8, names_at, 1 << 20)   # .bss: a megabyte in memory, nothing in the file
+                + section(12, 3, names_at, len(names)))
+    return header + segment + code + names + sections
+
+
+class ElfAndSqlitePieceEnds(unittest.TestCase):
+    """An ELF program and an SQLite database stop where their own header says (Step 42). Before, they ran
+    to the end of the file they were cut from: on a Linux disk image, every program in a file the disk
+    check didn't scan."""
+
+    def test_an_elf_stops_at_its_end(self):
+        for wide in (True, False):
+            for little in (True, False):
+                with self.subTest(wide=wide, little=little):
+                    program = elf_bytes(wide, little)
+                    self.assertEqual(hidden.elf_end(program + make_samples.unreadable(300)), len(program))
+                    self.assertEqual(pieces(make_samples.unreadable(100) + program + make_samples.unreadable(300)),
+                                     [program])
+
+    def test_a_real_program(self):
+        path = Path("/bin/true")   # in WSL or Linux
+        if not path.exists():
+            self.skipTest("no /bin/true here")
+        program = path.read_bytes()
+        self.assertEqual(hidden.elf_end(program + b"\x00" * 4096), len(program))
+
+    def test_a_cut_short_elf_runs_to_the_end(self):
+        program = elf_bytes()
+        for short in (program[:-1], program[:70], program[:40]):   # its last byte gone; the tables gone; the header cut
+            with self.subTest(size=len(short)):
+                self.assertIsNone(hidden.elf_end(short))
+                self.assertEqual(hidden.piece(b"x" * 5 + short, 5, "elf"), short)
+
+    def test_an_elf_header_that_cant_be_gives_a_small_piece(self):
+        program = elf_bytes()
+        wrong = program[:52] + b"\x00\x01" + program[54:]   # a header size of 256
+        self.assertEqual(hidden.elf_walk(wrong), (64, "broken"))
+        self.assertEqual(hidden.piece(b"x" * 5 + wrong + make_samples.unreadable(300), 5, "elf"), wrong[:64])
+        chance = b"\x7fELF" + make_samples.unreadable(300)   # four bytes met by chance
+        self.assertLessEqual(len(hidden.piece(b"x" * 5 + chance, 5, "elf")), 64)
+
+    def test_an_sqlite_database_stops_at_its_end(self):
+        with tempfile.TemporaryDirectory() as folder:
+            name = Path(folder) / "notes.db"
+            database = sqlite3.connect(name)
+            with database:
+                database.execute("create table notes (body text)")
+                database.executemany("insert into notes values (?)", [(f"note {number} " * 20,) for number in range(500)])
+            database.close()
+            stored = name.read_bytes()
+        self.assertGreater(len(stored), 4096)
+        self.assertEqual(hidden.sqlite_end(stored + make_samples.unreadable(300)), len(stored))
+        self.assertEqual(pieces(make_samples.unreadable(100) + stored + make_samples.unreadable(300)), [stored])
+        self.assertIsNone(hidden.sqlite_end(stored[:-1]), "cut short")
+        disagree = stored[:92] + bytes([stored[92] ^ 1]) + stored[93:]
+        self.assertIsNone(hidden.sqlite_end(disagree), "the page count isn't kept right: no end")
+        self.assertEqual(hidden.piece(b"x" * 5 + disagree + b"y" * 300, 5, "sqlite"), disagree + b"y" * 300,
+                         "so it runs to the end, as before")
+
+    def test_sqlites_own_text_in_a_program_gives_a_small_piece(self):
+        # libsqlite3 holds the text "SQLite format 3" and its zero byte; what follows isn't a page size
+        held = b"\x7fELF..." + b"SQLite format 3\x00" + b"\x03\x07%s: not a database" + make_samples.unreadable(300)
+        at = held.index(b"SQLite")
+        self.assertEqual(hidden.sqlite_walk(held[at:]), (18, "broken"))
+        self.assertEqual(hidden.piece(held, at, "sqlite"), held[at:at + 18])
 
 
 def on_disk(image, files):

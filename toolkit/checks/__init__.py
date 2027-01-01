@@ -20,6 +20,7 @@ class Check:
     needs: tuple           # outside tools or libraries it can't run without
     run: Callable          # the function itself: run(target, context) -> list of Findings
     title: str = ""        # its name in the progress report, e.g. "PNG chunks"; made from `name` if not given
+    uses: tuple = ()       # checks whose finds in the same file it builds on; a tool named brings them in (Step 38b)
 
 
 REGISTRY: dict[str, Check] = {}
@@ -30,10 +31,11 @@ def default_title(name):
     return name.replace("_", " ").capitalize()
 
 
-def check(name, about, types=(), speed="fast", needs=(), title=None):
+def check(name, about, types=(), speed="fast", needs=(), title=None, uses=()):
     """Put this on a function to register it as a check."""
     def register(function):
-        REGISTRY[name] = Check(name, about, tuple(types), speed, tuple(needs), function, title or default_title(name))
+        REGISTRY[name] = Check(name, about, tuple(types), speed, tuple(needs), function, title or default_title(name),
+                               tuple(uses))
         return function
     return register
 

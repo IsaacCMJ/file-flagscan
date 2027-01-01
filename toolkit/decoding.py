@@ -17,6 +17,8 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Callable
 
+from .filetype import read_utf16
+
 
 @dataclass
 class Decoder:
@@ -90,13 +92,21 @@ def base32_decode(data):
         pass
 
 
+_HEX_SEPARATORS = re.compile(r"0x|\\x|[\s:,]", re.IGNORECASE)   # also accepts 0x41, \x41, 41:42, 41 42
+_HEX_DIGITS = re.compile(r"[0-9a-fA-F]+")
+# A character that is neither a hex digit nor part of a separator: a text holding one isn't hex, since taking the
+# separators out leaves it there. Looked for first (Step 47), so prose is refused at the first such character,
+# instead of after the separators were taken out of all of it.
+_NOT_HEX = re.compile(r"[^0-9a-fA-FxX\\\s:,]")
+
+
 @decoder("hex", title="Hex Decode", refused="not hex")
 def hex_decode(data):
     text = _text(data)
-    if not text:
+    if not text or _NOT_HEX.search(text):
         return
-    text = re.sub(r"0x|\\x|[\s:,]", "", text, flags=re.IGNORECASE)   # also accepts 0x41, \x41, 41:42, 41 42
-    if len(text) >= 8 and len(text) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", text):
+    text = _HEX_SEPARATORS.sub("", text)
+    if len(text) >= 8 and len(text) % 2 == 0 and _HEX_DIGITS.fullmatch(text):
         yield "hex", bytes.fromhex(text)
 
 
@@ -231,15 +241,49 @@ def _show_key(key):
     return "xor key 0x" + key.hex()
 
 
+_ALL_BYTES = bytes(range(256))
+
+
+def single_byte_keys(data, starts=()):
+    """The one-byte XOR keys worth trying on the data, smallest first. A flag needs a "{" and a "}", so
+    only a key that turns bytes the data holds into both. The keys come from the byte values the data
+    holds, found once (Step 43): before, the data was searched twice for each of the 255 keys.
+
+    A flag also begins with one of `starts` (see known_starts), which hold its prefix in every case the
+    flag pattern accepts, so a key must also turn two bytes in a row of the data into the last two of one
+    of them, such as "e{" or "E{" (Step 47), instead of XORing all the data and searching it for a flag."""
+    present = _ALL_BYTES.translate(None, _ALL_BYTES.translate(None, data))   # each value the data holds, once
+    keys = {byte ^ 0x7B for byte in present} & {byte ^ 0x7D for byte in present} - {0}
+    ends = {start[-2:] for start in starts if len(start) > 1}
+    if ends:
+        keys &= _keys_making(data, ends)
+    return sorted(keys)
+
+
+def _keys_making(data, pairs):
+    """The one-byte keys that turn two bytes in a row of the data into one of `pairs`, found for all keys at once:
+    a key turns bytes a, b into p, q only where a XOR b is p XOR q (the key cancels out), and the key is then
+    b XOR q. So each byte is XORed with the next (as two big numbers), and the places holding p XOR q give the
+    keys."""
+    if len(data) < 2:
+        return set()
+    between = (int.from_bytes(data[:-1], "big") ^ int.from_bytes(data[1:], "big")).to_bytes(len(data) - 1, "big")
+    keys = set()
+    for first, second in pairs:
+        place = between.find(first ^ second)
+        while place != -1:
+            keys.add(data[place + 1] ^ second)
+            place = between.find(first ^ second, place + 1)
+    return keys
+
+
 def xor_attacks(data, pattern, starts):
     """Yield (label, flag) for every XOR key that turns the data into something holding a flag."""
     if not data or len(data) > XOR_MAX_LENGTH:
         return
     found = set()
-    # 1) single-byte key: only 255 possibilities, so try them all.
-    for key in range(1, 256):
-        if bytes([0x7B ^ key]) not in data or bytes([0x7D ^ key]) not in data:
-            continue   # a flag needs a "{" and a "}"; if this key can't produce both, skip the work
+    # 1) single-byte key: only 255 possibilities, so try them all (those that can make a flag).
+    for key in single_byte_keys(data, starts):
         for match in pattern.finditer(data.translate(_XOR_TABLES[key])):
             flag = match.group().decode("ascii")
             if flag not in found:
@@ -289,6 +333,10 @@ image picture pixel pixels metadata zip archive extract""".split())
 
 KNOWN_WORDS = COMMON_WORDS | CTF_WORDS   # what the readable score counts as real words
 
+_KNOWN_WORDS = frozenset(word.encode() for word in KNOWN_WORDS)   # as bytes, as _score finds the words (Step 47)
+_BYTE_WEIGHT = {ord(letter): weight for letter, weight in _LETTER_WEIGHT.items()}
+_WORD = re.compile(rb"[a-z]+")
+
 READABLE_ENOUGH = 1.2    # the lowest total score that counts as readable
 ENOUGH_KNOWN_WORDS = 0.25   # at least this share of the letters must sit in common words
 
@@ -302,26 +350,45 @@ LEET_READINGS = [bytes.maketrans(_LOOK_ALIKES + b"1", _AS_LETTERS + b"i"),
                  bytes.maketrans(_LOOK_ALIKES + b"1", _AS_LETTERS + b"l")]
 
 
-_MIXED_WORD = re.compile(rb"[A-Za-z0-9@$!]+")
 _HAS_LOOK_ALIKES = re.compile(rb"[0134578@$!]")
+# A word that a reading changes (Step 43): 3 or more letters, digits and @$! in a row, at least one of
+# them a letter and at least one a look-alike. The look-behind lets a match start only where a word
+# starts, so a word is read a few times, not again from every place in it.
+_CHANGING_WORD = re.compile(rb"(?<![A-Za-z0-9@$!])(?=[A-Za-z0-9@$!]*[A-Za-z])(?=[A-Za-z0-9@$!]*[0134578@$!])"
+                            rb"([A-Za-z0-9@$!]{3,})(?![A-Za-z0-9@$!])")
 
 
 def _read_look_alikes(data, reading):
     """Swap look-alikes for letters, but only inside words of 3 or more characters that already
-    hold a real letter. That leaves numbers alone: "73 61 6e" must not turn into words."""
-    def swap(match):
-        word = match.group()
-        return word.translate(reading) if len(word) >= 3 and _HAS_LETTERS.search(word) else word
-    return _MIXED_WORD.sub(swap, data)
+    hold a real letter. That leaves numbers alone: "73 61 6e" must not turn into words.
+
+    Only the words that change are picked out, and they are translated in one list (Step 43):
+    before, every word was handed to a Python function, even the many a reading leaves alone."""
+    return _read_parts(_CHANGING_WORD.split(data), reading)
+
+
+def _read_parts(parts, reading):
+    """A reading of data split by _CHANGING_WORD: the text between the words that change, then each such word."""
+    read = parts[:]
+    read[1::2] = [word.translate(reading) for word in parts[1::2]]
+    return b"".join(read)
 
 
 def english_score(data):
-    """The best of three readings: the data as written, and with look-alike symbols read as letters."""
+    """The best of three readings: the data as written, and with look-alike symbols read as letters.
+
+    The words that a reading changes are found once for both readings, and a reading is scored only when
+    it differs from the data and from the other reading (Step 47): text holding a digit often has no word
+    that a reading changes (a year, a version number), and the two readings differ only where a changing
+    word holds a 1."""
     data = data[:2000]
     plain = _score(data)
     if not _HAS_LOOK_ALIKES.search(data):
         return plain   # nothing to read differently, so skip the extra work
-    return max(plain, *(_score(_read_look_alikes(data, reading)) for reading in LEET_READINGS))
+    parts = _CHANGING_WORD.split(data)
+    if len(parts) == 1:
+        return plain   # no word that a reading changes: each reading is the data as written
+    return max(plain, *map(_score, {_read_parts(parts, reading) for reading in LEET_READINGS}))
 
 
 def _score(data):
@@ -337,15 +404,19 @@ def _score(data):
         return 0.0
     # The word test comes first because it is cheap and nearly all gibberish fails it,
     # which saves weighing every letter of a result that was never going to count.
-    words = re.findall(r"[a-z]+", data.decode("latin-1").lower())
-    known = [word for word in words if word in KNOWN_WORDS]
+    # The words are found in the bytes themselves (Step 47): bytes.lower() makes the same letters a to z as
+    # str.lower() does on the bytes read as Latin-1, which lowers no other byte to one of them.
+    words = _WORD.findall(data.lower())
+    known = [word for word in words if word in _KNOWN_WORDS]
     if len(known) < 2:
         return 0.0   # one known word can be chance (a piece of a flag such as Rot_Thirteen); two is a message
-    letter_count = sum(len(word) for word in words)
+    letters = b"".join(words)
+    letter_count = len(letters)
     word_share = sum(len(word) for word in known) / letter_count
     if word_share < ENOUGH_KNOWN_WORDS:
         return 0.0
-    letter_score = (sum(_LETTER_WEIGHT[char] for word in words for char in word) / letter_count + 1.75) / 0.5
+    # the same weights added in the same order as letter by letter, word by word
+    letter_score = (sum(map(_BYTE_WEIGHT.__getitem__, letters)) / letter_count + 1.75) / 0.5
     return letter_score + word_share
 
 
@@ -408,18 +479,20 @@ def pieces(data, limit=DEFAULT_PIECES):
 
 
 EVERY_PIECE_BELOW = 1_000_000   # a text smaller than this (in bytes) has all its pieces listed and counted
-_LINE = re.compile(rb"([^\r\n]*)(?:\r\n|\r|\n)")
+_BREAK = re.compile(rb"\r\n|\r|\n")
 
 
 def _lines(data):
     """The lines of a text one at a time, split where bytes.splitlines() splits, without making
-    them all at once (rockyou.txt has 14 million)."""
-    end = 0
-    for match in _LINE.finditer(data):
-        yield match.group(1)
-        end = match.end()
-    if end < len(data):
-        yield data[end:]
+    them all at once (rockyou.txt has 14 million). It looks for each line break, not for each line
+    (Step 39): a pattern for a whole line read the rest of a text with no break again from every place
+    in it, so a 1.6 MB log written on one line took 5.7 hours."""
+    start = 0
+    for match in _BREAK.finditer(data):
+        yield data[start:match.start()]
+        start = match.end()
+    if start < len(data):
+        yield data[start:]
 
 
 def line_count(data):
@@ -500,7 +573,8 @@ def search(piece, pattern, max_chain=DEFAULT_CHAIN, starts=(), readable=None, ta
     Pass a dict as `tally` and it records what each decoder did, for the progress report:
     tally[decoder name] counts "decoded" (it turned something into something else), "ran" (a
     brute decoder was let loose on a piece), "too_long", "not_text", and "flags" or "readable"
-    (it was part of a chain that led to one). XOR is recorded under "xor".
+    (it was part of a chain that led to one). XOR is recorded under "xor", and reading a result as
+    UTF-16 text (Step 44: "utf-16" in a chain) under "utf16", where "read" counts the results it read.
 
     Picture a tree: the piece is the root, and every decoder that accepts a result grows a branch
     from it. The search goes level by level (every 1-step decoding, then every 2-step chain...),
@@ -517,12 +591,15 @@ def search(piece, pattern, max_chain=DEFAULT_CHAIN, starts=(), readable=None, ta
         data, steps, names, after_rotation = queue.popleft()
         if len(steps) >= max_chain:
             continue
+        text_like = None   # whether the data is text enough for the brute decoders, found once for all (Step 47)
         for item in DECODERS:
             if item.family != "strict":
                 if len(data) > BRUTE_MAX_LENGTH:
                     _count(tally, item.name, "too_long")
                     continue   # brute decoders are too slow on very long pieces...
-                if readable_share(data) < GARBAGE_BELOW:
+                if text_like is None:
+                    text_like = readable_share(data) >= GARBAGE_BELOW
+                if not text_like:
                     _count(tally, item.name, "not_text")
                     continue   # ...and only make sense on text
                 if item.family == "rotation" and after_rotation:
@@ -534,12 +611,17 @@ def search(piece, pattern, max_chain=DEFAULT_CHAIN, starts=(), readable=None, ta
                 continue
             if results:
                 _count(tally, item.name, "decoded", len(results))
-            for label, decoded in results:
+            for label, decoded in results:   # (a UTF-16 reading of a result joins the end of the list, below)
                 if not decoded or decoded in seen:
                     continue
                 seen.add(decoded)
                 results_made += 1
-                path, path_names = steps + [label], names + [item.name]
+                is_reading = type(label) is tuple   # a reading's label is its path and its decoders' names
+                if is_reading:
+                    path, path_names = label
+                    _count(tally, "utf16", "read")
+                else:
+                    path, path_names = steps + [label], names + [item.name]
                 holds_flag = False
                 for match in pattern.finditer(decoded):
                     holds_flag = True
@@ -557,19 +639,28 @@ def search(piece, pattern, max_chain=DEFAULT_CHAIN, starts=(), readable=None, ta
                             readable.append((score, decoded, path))
                             for name in set(path_names):
                                 _count(tally, name, "readable")
-                if item.family == "strict" and xor_budget > 0:
-                    # Bytes out of hex or base64 may be XORed data. They aren't always unreadable:
-                    # text XORed with a key of letters often comes out as digits and punctuation.
-                    xor_budget -= 1
-                    _count(tally, "xor", "too_long" if len(decoded) > XOR_MAX_LENGTH else "ran")
-                    for xor_label, flag in xor_attacks(decoded, pattern, starts):
-                        if flag not in flags_found:
-                            flags_found.add(flag)
-                            hits.append((flag, path + [xor_label]))
-                            for name in set(path_names) | {"xor"}:
-                                _count(tally, name, "flags")
+                if item.family == "strict" and not is_reading:
+                    if xor_budget > 0:
+                        # Bytes out of hex or base64 may be XORed data. They aren't always unreadable:
+                        # text XORed with a key of letters often comes out as digits and punctuation.
+                        xor_budget -= 1
+                        _count(tally, "xor", "too_long" if len(decoded) > XOR_MAX_LENGTH else "ran")
+                        for xor_label, flag in xor_attacks(decoded, pattern, starts):
+                            if flag not in flags_found:
+                                flags_found.add(flag)
+                                hits.append((flag, path + [xor_label]))
+                                for name in set(path_names) | {"xor"}:
+                                    _count(tally, name, "flags")
+                    if len(path) < max_chain:
+                        # A result that is UTF-16 text has a zero byte between its letters, so it is read as
+                        # text too, one step further on (Step 44): the hex of a PDF's text string, the base64
+                        # of PowerShell's -EncodedCommand. That reading is text, so XOR isn't tried on it.
+                        text = read_utf16(decoded)
+                        if text:
+                            results.append(((path + ["utf-16"], path_names + ["utf16"]), text))
                 if results_made >= MAX_RESULTS:
                     return hits
+    return hits
     return hits
 
 
@@ -604,3 +695,15 @@ def xor_outcome(counts):
     if counts.get("too_long"):
         return f"skipped: what was decoded is over {XOR_MAX_LENGTH // 1024} KB"
     return "nothing to try (it works on what hex, base64 and the like decode to)"
+
+
+def utf16_outcome(counts):
+    """The progress-report outcome of reading decoded bytes as UTF-16 text inside the decoder search (Step 44)."""
+    if counts.get("flags"):
+        return "flag found"
+    if counts.get("readable"):
+        return "readable text found (see below)"
+    read = counts.get("read", 0)
+    if read:
+        return f"read {read:,} decoded result{'s' if read != 1 else ''} as UTF-16, nothing spotted"
+    return "no decoded result was UTF-16"

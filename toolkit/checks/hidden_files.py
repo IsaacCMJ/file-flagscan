@@ -9,16 +9,35 @@ data, and the engine scans it as its own block.
 A piece cut out at a signature stops where that file really ends, for the formats that say where
 (a PNG after IEND, a JPEG after FF D9, a zip after its end record), in every kind of file (Step
 36). Before, each piece ran to the end of the file it was cut from: three pictures on a 360 KB
-disk made three pieces of about 360 KB, each scanned in full. Other pieces still run to the end.
+disk made three pieces of about 360 KB, each scanned in full.
+
+An archive piece stops where the archive ends too (Step 37): a gzip or 7z here, and the bzip2,
+xz and tar pieces binwalk cuts out. A compressed stream has no end marker, so it is unpacked, up
+to 1 GB, with the output thrown away; one that is damaged, cut short or bigger stops where
+unpacking stopped (Isaac's choice). On a 210 MB disk, 35 gzip pieces had taken 5.9 GB, for
+0.15 MB of gzips. A GIF piece stops after its trailer, found by walking its blocks, or where its
+blocks stop adding up (Step 41): on the same disk, three pieces cut at "GIF89a" in documentation
+had taken 155 MB each. An ELF program and an SQLite database stop where their own header says, or
+where it stops adding up (Step 42). PDF and RAR pieces still run to the end.
 
 On a disk image, the disk image check (which runs first) scans each file on the disk itself. A
 signature inside one of those files isn't cut out again: one note names them (Step 36). See
 DiskFiles below for how a file is found in the image.
+
+Signatures are looked for one at a time, by their first bytes, which never change (Step 40): one
+pattern for them all read about 7 MB a second, and a 210 MB disk took 32 seconds; bytes.find takes
+1.2 seconds, and finds the same ones.
 """
 import bisect
+import bz2
+import io
+import lzma
 import os
 import re
 import struct
+import tarfile
+import zlib
+from dataclasses import dataclass
 
 from ..filetype import identify
 from ..jpeg import EOI, SOS, walk
@@ -41,7 +60,43 @@ INSIDE_SIGNATURES = [
     (rb"\x7fELF", "elf", "Linux program (ELF)"),
     (rb"SQLite format 3\x00", "sqlite", "SQLite database"),
 ]
-_INSIDE = re.compile(b"|".join(b"(" + pattern + b")" for pattern, _, _ in INSIDE_SIGNATURES), re.DOTALL)
+# The bytes each signature above always starts with, looked for with bytes.find (Step 40); the rest of
+# its pattern is checked where they are found.
+SIGNATURE_STARTS = {"png": b"\x89PNG\r\n\x1a\n", "jpg": b"\xff\xd8\xff", "gif": b"GIF8", "pdf": b"%PDF-",
+                    "zip": b"PK\x03\x04", "gz": b"\x1f\x8b\x08", "7z": b"7z\xbc\xaf\x27\x1c",
+                    "rar": b"Rar!\x1a\x07", "elf": b"\x7fELF", "sqlite": b"SQLite format 3\x00"}
+_EACH = [(SIGNATURE_STARTS[extension], re.compile(pattern, re.DOTALL), number)
+         for number, (pattern, extension, _) in enumerate(INSIDE_SIGNATURES, 1)]
+
+
+@dataclass(frozen=True)
+class Hit:
+    """A signature found in the data (Step 40), read as a match of the one pattern for every signature
+    was read before: start() is where it starts, and lastindex its number in INSIDE_SIGNATURES, from 1."""
+    at: int
+    lastindex: int
+
+    def start(self):
+        return self.at
+
+
+def signature_hits(data):
+    """Every signature in `data`, in order, as Hits. Where one signature's bytes hold another's start,
+    only the first counts, as when one pattern looked for them all."""
+    found = []
+    for start, whole, number in _EACH:
+        at = data.find(start)
+        while at != -1:
+            match = whole.match(data, at)
+            if match:
+                found.append((at, match.end(), number))
+            at = data.find(start, at + 1)
+    hits, free_from = [], 0
+    for at, end, number in sorted(found):
+        if at >= free_from:
+            hits.append(Hit(at, number))
+            free_from = end
+    return hits
 
 # Inside these, signatures are either compressed away or belong to the archive's own members
 # (every file in a zip starts with PK), so the archives check is the one to open them.
@@ -107,17 +162,249 @@ def zip_piece_end(data):
     return None
 
 
-# How a piece cut out at a signature finds its end (Step 36). Not PDFs: an edited PDF has an %%EOF
-# per save, and a piece cut at the first one would lose the later saves.
-PIECE_ENDS = {"png": png_end, "jpg": jpeg_end, "zip": zip_piece_end}
+def gif_walk(data):
+    """Walk the blocks of a GIF that starts the data (Step 41): (where the walk ended, how). A GIF has no
+    length anywhere, but every block says how long it is: the header and screen size, a colour table
+    whose size the screen size gives, then extensions (21) and pictures (2C), each made of sub-blocks
+    that start with their length and end with an empty one, and last the trailer byte (3B). "end": just
+    after the trailer; "broken": just after a byte where no block can start, as in text that only
+    mentions GIF89a; "short": the data ran out first."""
+    if len(data) < 13:
+        return len(data), "short"
+    if data[:6] not in (b"GIF87a", b"GIF89a"):
+        return 6, "broken"
+    at = 13 + (3 << ((data[10] & 7) + 1) if data[10] & 0x80 else 0)   # after the global colour table
+    while at < len(data):
+        kind = data[at]
+        if kind == 0x3B:
+            return at + 1, "end"
+        if kind == 0x21:   # an extension: its label, then sub-blocks
+            at += 2
+        elif kind == 0x2C:   # a picture: where it sits and its size, a colour table, then the compressed pixels
+            if at + 10 > len(data):
+                return len(data), "short"
+            flags = data[at + 9]
+            at += 10 + (3 << ((flags & 7) + 1) if flags & 0x80 else 0) + 1   # the 1: LZW's starting code size
+        else:
+            return at + 1, "broken"
+        while at < len(data) and data[at]:   # sub-blocks, up to the empty one
+            at += data[at] + 1
+        at += 1
+    return len(data), "short"
+
+
+def gif_end(data):
+    """Where a GIF that starts the data ends, after its trailer byte; None when its blocks don't add
+    up or the data is cut short (Step 41)."""
+    at, how = gif_walk(data)
+    return at if how == "end" else None
+
+
+def stops_where_it_breaks(walk):
+    """A piece's end from a walk of its blocks (Step 41): where it ends, or just after the byte where its
+    blocks stopped adding up, as an archive piece stops where unpacking stopped (Isaac's choice in Step
+    37). None when the data ran out first, so more of it is looked through, and the piece of a file
+    that is only cut short runs to the end of the data."""
+    def finder(data):
+        at, how = walk(data)
+        return None if how == "short" else at
+    return finder
+
+
+def elf_walk(data):
+    """Read the header and tables of an ELF program that starts the data (Step 42): (where it ends, how).
+    Its end is the furthest of its header, its two tables (program headers and section headers), and the
+    bytes its segments and sections take, all of which its header and tables give. "end": that end;
+    "broken": just after the header, when the header can't be a program's (a chance signature); "short":
+    a table or the end lies past the data."""
+    if len(data) < 64:
+        return len(data), "short"
+    if data[:4] != b"\x7fELF" or data[4] not in (1, 2) or data[5] not in (1, 2):
+        return 6, "broken"
+    order, wide = ("<" if data[5] == 1 else ">"), data[4] == 2
+    phoff, shoff = struct.unpack_from(order + ("QQ" if wide else "II"), data, 32 if wide else 28)
+    ehsize, phentsize, phnum, shentsize, shnum = struct.unpack_from(order + "HHHHH", data, 52 if wide else 40)
+    if (ehsize != (64 if wide else 52) or (phnum and phentsize != (56 if wide else 32))
+            or (shnum and shentsize != (64 if wide else 40))):
+        return (64 if wide else 52), "broken"
+    if phoff + phnum * phentsize > len(data) or shoff + shnum * shentsize > len(data):
+        return len(data), "short"
+    end = max(ehsize, phoff + phnum * phentsize, shoff + shnum * shentsize)
+    for number in range(phnum):   # a segment: where its bytes start in the file, and how many there are
+        fields = struct.unpack_from(order + ("QQQQ" if wide else "IIII"), data, phoff + number * phentsize + (8 if wide else 4))
+        end = max(end, fields[0] + fields[3])   # p_offset + p_filesz
+    for number in range(shnum):   # a section, but not one that takes no room in the file (SHT_NOBITS, 8)
+        at = shoff + number * shentsize
+        if struct.unpack_from(order + "I", data, at + 4)[0] != 8:
+            offset, size = struct.unpack_from(order + ("QQ" if wide else "II"), data, at + (24 if wide else 16))
+            end = max(end, offset + size)
+    return (end, "end") if end <= len(data) else (len(data), "short")
+
+
+def elf_end(data):
+    """Where an ELF program that starts the data ends; None when its header doesn't add up or the data
+    is cut short (Step 42)."""
+    at, how = elf_walk(data)
+    return at if how == "end" else None
+
+
+def sqlite_walk(data):
+    """Read the 100-byte header of an SQLite database that starts the data (Step 42): (where it ends,
+    how). Its end is its page size times its number of pages. "broken": just after a page size that
+    can't be (a chance signature, as in a program that holds SQLite's own text); "short": the end lies
+    past the data, or the number of pages isn't kept (SQLite keeps it right only while two other numbers
+    in the header agree), so the end can't be told."""
+    if len(data) < 100:
+        return len(data), "short"
+    if data[:16] != b"SQLite format 3\x00":
+        return 16, "broken"
+    size = struct.unpack_from(">H", data, 16)[0]
+    size = 65536 if size == 1 else size
+    if size < 512 or size & (size - 1):
+        return 18, "broken"
+    change, pages = struct.unpack_from(">II", data, 24)
+    valid = struct.unpack_from(">I", data, 92)[0]
+    if not pages or change != valid or size * pages > len(data):
+        return len(data), "short"
+    return size * pages, "end"
+
+
+def sqlite_end(data):
+    """Where an SQLite database that starts the data ends; None when that can't be told (Step 42)."""
+    at, how = sqlite_walk(data)
+    return at if how == "end" else None
+
+
+# How a piece cut out at a signature finds its end (Step 36; a GIF since Step 41, an ELF program and an
+# SQLite database since Step 42). Not PDFs: an edited PDF has an %%EOF per save, and a piece cut at the
+# first one would lose the later saves.
+PIECE_ENDS = {"png": png_end, "jpg": jpeg_end, "zip": zip_piece_end, "gif": stops_where_it_breaks(gif_walk),
+              "elf": stops_where_it_breaks(elf_walk), "sqlite": stops_where_it_breaks(sqlite_walk)}
 WINDOWS = (1 << 20, 1 << 24, 1 << 28)   # how much is looked through for an end, a step at a time
+
+# Where an archive ends. A compressed stream (gzip, bzip2, xz) has no end marker: only unpacking it
+# shows where it ends, so it is unpacked a piece at a time and the output thrown away. These were the
+# binwalk check's (Step 27), which uses them to tell what is inside an archive; since Step 37 they
+# also cut archive pieces.
+PIECE_IN, PIECE_OUT = 65536, 1 << 20   # how a stream is fed in, and let out, while looking for its end
+UNPACK_FOR_END = 1 << 30   # how much a piece's stream may unpack while its end is looked for (Step 37: 1 GB)
+BROKEN = (zlib.error, OSError, EOFError, lzma.LZMAError)   # what the decompressors raise on damaged data
+
+
+def _gzip():
+    return zlib.decompressobj(16 + zlib.MAX_WBITS)   # one gzip member, its header and trailer checked too
+
+
+def _unpack(view, make, cap, slowly=None):
+    """Unpack the stream at the start of `view` with a new decompressor from `make`, throwing the
+    output away, and say where it stopped: (where, why, made, last). `why` is "end" (the stream
+    ends at `where`), "short" (the data ran out first), "cap" (more than `cap` bytes came out) or
+    "damaged" (the decompressor found damage in what it was fed last, which starts at `last`). From
+    `slowly` on, 64 KB are fed a byte at a time, so that damage can be placed to the byte."""
+    worker, fed, made, last = make(), 0, 0, 0
+    tail = hasattr(worker, "unconsumed_tail")   # zlib hands back what it didn't take in; bzip2 and xz keep it
+    while fed < len(view):
+        size = PIECE_IN
+        if slowly is not None and fed < slowly + PIECE_IN:
+            size = min(PIECE_IN, slowly - fed) if fed < slowly else 1
+        last, chunk = fed, view[fed:fed + size]
+        fed += len(chunk)
+        try:
+            made += len(worker.decompress(chunk, PIECE_OUT))
+            while not worker.eof and made <= cap and (worker.unconsumed_tail if tail else not worker.needs_input):
+                made += len(worker.decompress(worker.unconsumed_tail if tail else b"", PIECE_OUT))
+        except BROKEN as problem:
+            if "incorrect data check" in str(problem):
+                fed += 4   # a gzip whose checksum is wrong: the 4 bytes after it, its length, still belong to it
+            return min(fed, len(view)), "damaged", made, last
+        if worker.eof:
+            return fed - len(worker.unused_data), "end", made, last
+        if made > cap:
+            return fed - (len(worker.unconsumed_tail) if tail else 0), "cap", made, last
+    return len(view), "short", made, last
+
+
+def stream_end(data, cap, make):
+    """Where the bzip2 or xz stream at the start of `data` ends (`make` gives the decompressor). None
+    if it is damaged, cut short, or unpacks to more than `cap` bytes (then the archives check didn't
+    open it either)."""
+    where, why, made, _ = _unpack(memoryview(data), make, cap)
+    return where if why == "end" and made <= cap else None
+
+
+def gzip_end(data, cap):
+    """The same for a gzip stream."""
+    return stream_end(data, cap, _gzip)
+
+
+def stream_stop(data, make, cap=None):
+    """Where a piece holding the stream at the start of `data` stops (Step 37): where the stream ends,
+    or else where unpacking stopped (Isaac's choice): just after the byte that showed damage, where
+    more than `cap` bytes (UNPACK_FOR_END unless given) had come out, or the end of the data for a
+    stream cut short."""
+    cap = UNPACK_FOR_END if cap is None else cap
+    view = memoryview(data)
+    where, why, _, last = _unpack(view, make, cap)
+    if why == "damaged":   # again, with what was fed last going in a byte at a time, to find the very byte
+        where, _, _, _ = _unpack(view, make, cap, slowly=last)
+    return where
+
+
+def tar_end(data):
+    """Where a tar's last member ends (only zeros follow, up to the end of the archive). None if the
+    headers can't be followed."""
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+            archive.getmembers()
+            return archive.offset
+    except (tarfile.TarError, EOFError, OSError, ValueError):
+        return None
+
+
+def tar_stop(data):
+    """Where a tar piece stops: after the last member whose header can be read (reading stops at a
+    damaged header), or after the first header's block when even that one can't be read."""
+    return tar_end(data) or min(512, len(data))
+
+
+def sevenzip_end(data):
+    """Where a 7z archive ends: its first 32 bytes say where its last header starts and how long it is."""
+    if len(data) < 32:
+        return None
+    next_offset, next_size = struct.unpack_from("<QQ", data, 12)
+    end = 32 + next_offset + next_size
+    return end if end <= len(data) else None
+
+
+def sevenzip_stop(data):
+    """Where a 7z piece stops: where the archive ends, or the end of the data when it is cut short."""
+    return sevenzip_end(data) or len(data)
+
+
+ARCHIVE_ENDS = {   # where an archive ends, or None: binwalk's check, for the types END_FINDERS don't cover
+    "gz": gzip_end,
+    "bz2": lambda data, cap: stream_end(data, cap, bz2.BZ2Decompressor),
+    "xz": lambda data, cap: stream_end(data, cap, lzma.LZMADecompressor),
+    "tar": lambda data, cap: tar_end(data),
+    "7z": lambda data, cap: sevenzip_end(data),
+}
+# Where an archive piece stops (Step 37): its end, or where unpacking stopped. Looked for once, in a
+# view of the rest of the data (a view copies nothing): unpacking again for each window would cost more.
+ARCHIVE_STOPS = {
+    "gz": lambda data: stream_stop(data, _gzip),
+    "bz2": lambda data: stream_stop(data, bz2.BZ2Decompressor),
+    "xz": lambda data: stream_stop(data, lzma.LZMADecompressor),
+    "tar": tar_stop,
+    "7z": sevenzip_stop,
+}
 
 
 def piece(data, offset, kind):
     """The piece of `data` from `offset` to where the file of this kind that starts there really
-    ends; to the end of the data when that can't be found, or for a kind not in PIECE_ENDS. The end
-    is looked for in the first megabyte, then in more, so a small picture near the start of a big
-    disk doesn't mean copying the whole rest of the disk."""
+    ends. A PNG, JPEG, zip, GIF, ELF or SQLite end is looked for in the first megabyte, then in more, so a small
+    picture near the start of a big disk doesn't mean copying the whole rest of the disk; the piece
+    runs to the end of the data when no end is found. An archive stops at its end, or where
+    unpacking stopped (Step 37). Any other kind runs to the end of the data."""
     finder = PIECE_ENDS.get(kind)
     if finder:
         for window in WINDOWS + (len(data),):
@@ -126,6 +413,9 @@ def piece(data, offset, kind):
                 return data[offset:offset + end]
             if offset + window >= len(data):
                 break
+    stop = ARCHIVE_STOPS.get(kind)
+    if stop:
+        return data[offset:offset + stop(memoryview(data)[offset:])]
     return data[offset:]
 
 
@@ -310,7 +600,7 @@ def hidden_files(target, context):
 
     if type_key not in ARCHIVES:
         app_segments = _app_segments(target.data) if type_key == "jpg" else []
-        all_hits = [match for match in _INSIDE.finditer(target.data)
+        all_hits = [match for match in signature_hits(target.data)
                     if match.start() > 0 and match.start() != after_end_at
                     and not any(low <= match.start() < high for low, high in mpf)]   # MPF pictures scan themselves
         hits = []

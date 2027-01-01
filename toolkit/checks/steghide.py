@@ -16,7 +16,8 @@ empty passphrase first, then each passphrase typed with --passphrase, in the ord
 the clues the passphrase_clues check found in this same file (short texts already dug out of it:
 a comment, a metadata value, a decoded line), and stops at the first one that works. The clues
 arrive as this file's "possible passphrase" notes in the context; if that check didn't run,
-there are none, and the behaviour is the empty-and-typed one.
+there are none, and the behaviour is the empty-and-typed one. `uses` names that check, so a scan
+that names steghide runs it first, even where its list leaves it out (`--brief --steghide`, Step 38b).
 
 steghide gives the same answer for a wrong passphrase and for a file with nothing hidden, so the
 report can only say "nothing came out with ...", never "nothing is hidden".
@@ -135,7 +136,8 @@ def _complaint(output, picture, target):
 
 
 @check("steghide", about="Files hidden with steghide, tried with an empty passphrase, any typed with "
-       "--passphrase, and clues found in the file", types=("jpg", "bmp", "wav"), needs=("steghide",))
+       "--passphrase, and clues found in the file", types=("jpg", "bmp", "wav"), needs=("steghide",),
+       uses=("passphrase_clues",))
 def steghide(target, context):
     type_key, _ = identify(target.data)
     picture = f"in.{type_key}"   # steghide goes by the bytes, not the name, but its messages name the file

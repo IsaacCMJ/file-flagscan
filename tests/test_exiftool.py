@@ -330,10 +330,15 @@ class RealExiftool(unittest.TestCase):
         self.assertIn("ExifTool: 1 field the other checks don't read (see below)", block)
 
     def test_a_pdf_author_stored_as_utf16_hex_gives_its_flag(self):
+        data = next(s.data for s in make_samples.SAMPLES if s.name == "pdf_author.pdf")
+        alone = CHECK.run(Target("pdf_author.pdf", data), Context(PREFIX, load_config()))
+        self.assertEqual(flags(alone), [("sample{pdf_author_field}", "PDF Author", "exiftool")])
         _, out, _ = run(PREFIX, sample("pdf_author.pdf"))
         block = blocks(out)["pdf_author.pdf"]
         self.assertIn("[+] sample{pdf_author_field}", block)
-        self.assertIn("found in: PDF Author, via exiftool", block)
+        # Strings reads the field's hex, then its UTF-16, before exiftool runs (Step 44): exiftool adds the field
+        self.assertIn("found in: string at offset 0x76, via hex -> utf-16", block)
+        self.assertIn("PDF Author: sample{pdf_author_field}", block)
         self.assertIn("PDF Title: Meeting notes", block)
 
     def test_text_has_no_metadata(self):
