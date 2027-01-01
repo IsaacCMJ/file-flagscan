@@ -13,6 +13,7 @@ All sample flags use the prefix "sample".
 import base64
 import bz2
 import gzip
+import hashlib
 import io
 import ipaddress
 import lzma
@@ -1048,6 +1049,8 @@ STORED_DIR = Path(__file__).resolve().parent / "stored_samples"
 STEGHIDE_SAMPLES = [   # (file name, passphrase, the hidden file's name, what it holds)
     ("steghide_empty.jpg", "", "note.txt", b"The flag is sample{no_passphrase_at_all}\n"),
     ("steghide_passphrase.jpg", "old pier", "flag.txt", b"sample{typed_on_the_command_line}\n"),
+    ("steghide_milk.jpg", "milk", "flag.txt", b"sample{the_cat_drank_it}\n"),       # these two are the pictures in
+    ("steghide_pier.jpg", "old pier", "flag.txt", b"sample{under_the_old_pier}\n"),   # nearness.zip (Step 51)
     ("steghide_bitmap.bmp", "", "note.txt", b"The flag is sample{steghide_in_a_bmp}\n"),
     ("steghide_sound.wav", "", "note.txt", b"The flag is sample{steghide_in_a_wav}\n"),
 ]
@@ -1141,6 +1144,38 @@ SAMPLES += [
            with_segment(stored("steghide_passphrase.jpg"), exif_app1([(0x013B, 2, "old pier")])),
            "JPEG image", [], "the passphrase in the EXIF Artist field, a place a person writes by hand",
            needs="steghide", inside={"steghide_clue_artist.steghide.flag.txt": [CLUE_FLAG]}),
+]
+
+
+# Step 49: linking files. The passphrase of steghide_passphrase.jpg, written in a text file of its own,
+# the way a challenge leaves a hint beside a picture. Scanned in the same run as the picture, the clue
+# round at the end of the run opens it:
+#     python flagscan.py sample samples/steghide_hint.txt samples/steghide_passphrase.jpg
+SAMPLES += [
+    Sample("steghide_hint.txt", b"Remember: the password is old pier\n", "text", [],
+           "the passphrase of steghide_passphrase.jpg in a file of its own: scanned in the same run, the "
+           "clue round at the end opens the picture"),
+]
+
+
+# Step 51: nearness. Two pictures, each with a hint that says in its own way which picture it is for: one names it,
+# the other has a name like the picture's. A settings file is read before them, with more labelled values than a
+# picture gets tries, so by the clues alone (as in Step 49) both stay closed. By the signs that a file helps with a
+# picture, each opens with the first clue tried on it:
+#     python flagscan.py sample samples/nearness.zip
+def settings_file(count):
+    """Labelled values that open nothing: "key = 356a192b7"."""
+    return "".join(f"{('key', 'secret', 'password')[number % 3]} = {hashlib.sha1(str(number).encode()).hexdigest()[:9]}\n"
+                   for number in range(count)).encode()
+
+
+SAMPLES += [
+    Sample("nearness.zip", zip_bytes({"app.conf": settings_file(30), "cat.jpg": stored("steghide_milk.jpg"),
+                                      "notes/readme.txt": b"cat.jpg, password: milk\n",
+                                      "photo.jpg": stored("steghide_pier.jpg"),
+                                      "photo_hint.txt": b"Remember: the password is old pier\n"}, zipfile.ZIP_DEFLATED),
+           "ZIP archive", [], "two steghide pictures, a hint for each, and a settings file full of wrong passwords: the clue "
+           "round tries the right hint on each picture first"),
 ]
 
 
@@ -2139,6 +2174,29 @@ SAMPLES += [
            "text (UTF-16)", ["sample{plain_in_utf16}"],
            "a flag written plainly in a UTF-16 text file, with a byte-order mark and Windows line ends, as Windows "
            "PowerShell 5.1's > writes", "utf-16"),
+]
+
+
+# Step 50: footprints. A zip the way a person makes one: a hint that names the picture beside it, each file
+# with the time it was last changed, and in the picture the camera's name and the time it was taken
+def dated_zip(members):
+    """A zip holding {name: (its bytes, when it was last changed)}, compressed, so only opening it shows them."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, (data, changed) in members.items():
+            archive.writestr(zipfile.ZipInfo(name, date_time=changed), data, zipfile.ZIP_DEFLATED)
+    return buffer.getvalue()
+
+
+SAMPLES += [
+    Sample("footprints.zip", dated_zip({
+        "hint.txt": (b"Look closely at photo.jpg: everything you need is in the picture.\n", (2026, 12, 1, 14, 2, 0)),
+        "photo.jpg": (jpeg_with_exif(exif_bytes([(0x010F, 2, "Canon"), (0x0110, 2, "Canon EOS 80D")],
+                                                exif=[(0x9003, 2, "2026:12:01 13:58:00")])), (2026, 12, 1, 14, 5, 0)),
+    }), "ZIP archive", [],
+           "a hint and the picture it names, in one zip: with --json, their footprints say which zip they came from, "
+           "the time it kept for each, the camera that took the picture, and that the hint names the picture",
+           inside={"hint.txt": [], "photo.jpg": []}),
 ]
 
 

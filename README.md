@@ -6,7 +6,8 @@ the checks you would otherwise start with by hand:
 - readable strings and the common encodings;
 - files hidden inside files;
 - picture tricks and metadata;
-- archives, disk images and network captures.
+- archives, disk images and network captures;
+- a passphrase written in one file, tried on the pictures of the others.
 
 It shows every step as it goes, every flag it finds, and what to try next.
 
@@ -70,7 +71,9 @@ tools: steghide, zsteg, pngcheck, exiftool, binwalk, mmls, fls, icat, tshark (WS
    - the files sent in a network capture.
 
    Limits on depth (10 levels) and on how many things one file's scan examines (200) keep a scan from running forever.
-4. **The report** gives each file's flags, warnings, notes and new data, then the next actions for it, and
+4. **Clues from every file.** Once the last file has been read, the passphrases written anywhere in the run
+   are tried on the pictures steghide couldn't open, the likeliest first (see [Linking files](#linking-files)).
+5. **The report** gives each file's flags, warnings, notes and new data, then the next actions for it, and
    ends with a count.
 
 A check that can't run says why, such as `skipped: steghide isn't installed`, and gives the command that
@@ -140,7 +143,8 @@ installs it. A check that crashes shows `crashed (see below)` with the error, an
 - **steghide**, on JPEG, BMP and WAV, tried with:
   - an empty passphrase;
   - the ones you give with `--passphrase`;
-  - short texts found earlier in the same file.
+  - short texts found earlier in the same file;
+  - at the end of the run, the clues found in the other files (see [Linking files](#linking-files)).
 
 ### Disk images and network captures
 
@@ -157,6 +161,49 @@ installs it. A check that crashes shows `crashed (see below)` with the error, an
   timeline of the disk's activity is shown and saved.
 - **Network captures** (tshark): up to 50 conversations, and up to 50 files sent over HTTP, FTP, TFTP, SMB
   and email, each one scanned. Encrypted conversations (TLS, SSH) are listed, not followed.
+
+### Linking files
+
+A challenge often leaves a picture's passphrase in another file: a `hint.txt` beside it, a comment in a second
+picture, a note in the same zip. Once the last file has been read, flagscan tries the clues found anywhere in
+the run on each picture steghide read but couldn't open:
+- **The clues:** the ones steghide tries in a picture (a comment, a metadata field, a decoded line), a PNG's
+  text chunk, a zip's comment, and in a text file every value after `password`, `passphrase`, `pass`, `key`
+  or `secret`, and the whole text when it holds 40 characters or fewer. The label may say what it is for:
+  "the password for cat.jpg is milk" gives `milk`. Each is tried exactly as written: nothing is guessed.
+- **The order:** by how near the clue's file is to the picture, near meaning that the one helps to open the
+  other. Each sign of that is worth points (the table below), and the clue and picture with the most points
+  always go next. So a password on a line that names `cat.jpg` is tried on `cat.jpg` first. Coming out of a
+  picture is worth points too, so a chain of files (a hint, a picture, a password inside it, a second picture)
+  is followed at once, unless something better is waiting.
+- **How many:** up to 20 more clues a picture and 100 tries in a run (50 and 500 with `--detailed`). No
+  passphrase is tried twice on a picture.
+- **What comes out** is saved beside the file it came from and scanned like any file found inside. Its clues
+  join the list, and so does a picture in it, which also gets the clues tried before it was found.
+- **What stays closed:** flagscan can't try a password on a zip, and a long hint isn't tried whole. So each
+  picture, and each zip with files locked inside it, that is still closed at the end gets a line with the files
+  nearest to it, for you to read: `Nearest files: hint.txt (names it, same folder)`. The line is left out when
+  more than 3 files are equally near.
+
+| Sign that a file helps to open another | Points |
+|---|---|
+| The clue stands after a label (`password`, `key`...) | 4 |
+| The clue is in a place a person writes (a comment, a title), or is a short file's whole text | 2 |
+| The clue's line names the closed file, or its file's text does when the line names no file | 6 |
+| Its file came out of a picture that opened | 5 |
+| Its file's text says the closed file's name without the ending: "the cat one" | 3 |
+| The two names share a word or a number that few others have: `cat.jpg` and `cat_note.txt` | 3 |
+| They are in the same folder, or the same zip | 3 |
+| One is a folder further | 1 |
+| They were changed within 5 minutes of each other, and few other files were | 1 |
+| It names another file of the run instead | -3 |
+| Its file offers more than 5 clues, as a settings file does | -4 |
+
+The points are set by hand (in `flagscan.toml`, under `[nearness]`), not measured, so they aren't a chance in
+percent. They only decide what goes first: no clue is left out for having few.
+
+The order the files are given in doesn't matter. The report shows all this in a Links section after the last
+file (see [Reading the report](#reading-the-report)).
 
 ### Next actions
 
@@ -221,7 +268,7 @@ Next file or text (an empty line stops):
 | `--quiet`, `-q` | shows only the findings, not each step |
 | `--passphrase sunset` | also tries this steghide passphrase; give it again for more |
 | `--save` | keeps every file found inside, at any depth, in a folder beside the file (`chall_extracted` for `chall.zip`) |
-| `--json report.json` | also writes the whole report as data |
+| `--json report.json` | also writes the whole report as data, with a [footprint](#footprints-in-the-json-report) for each file |
 | `--no-tools` | runs no outside program, only flagscan's own checks. Much quicker, but it finds less |
 | `--binwalk --zsteg` | runs only the outside tools named, even one the profile leaves out. The names are `--steghide`, `--zsteg`, `--pngcheck`, `--exiftool`, `--binwalk`, `--sleuthkit` and `--tshark` |
 | `--list` | lists every check (what it does, on which file types, what it needs) and the next-move rules |
@@ -279,6 +326,86 @@ tools: off for this scan (--no-tools)
 1 file scanned, no flags
 1 file found inside: add --save to keep them
 ```
+
+When a picture steghide couldn't open waits for a clue from another file (see [Linking files](#linking-files)),
+a Links section comes after the last file: a line saying what it will try, a block for each picture it
+tried, and each hidden file's own block after its picture. The blocks above it stay as they were. The words in
+brackets after a clue say what spoke for its file. Here is the end of
+`python flagscan.py sample samples/steghide_hint.txt samples/steghide_passphrase.jpg`:
+
+```text
+Links: 2 clues from the other files to try on 1 picture
+
+[samples/steghide_passphrase.jpg] 4,105 bytes
+  Steghide, with clues from the other files: a hidden file came out with "old pier" (see below)
+
+  [!] steghide: a hidden file "flag.txt" (34 bytes) came out with "old pier", a clue from samples/steghide_hint.txt, after "password" (names match, same folder)
+  [~] the hidden file: steghide_passphrase.steghide.flag.txt
+  [*] saved: samples/steghide_passphrase.steghide.flag.txt
+
+[steghide_passphrase.steghide.flag.txt] 34 bytes
+  found inside: samples/steghide_passphrase.jpg, steghide (passphrase "old pier")
+  File type: text
+  ... 21 more lines: the rest of a text file's checks
+
+  [+] sample{typed_on_the_command_line}
+      found in: offset 0x0, via plain sight
+  [>] Suggested next actions:
+      1. Submit sample{typed_on_the_command_line}. If it is rejected it may be a decoy, so carry on with the steps below
+      2. Read it: look for anything that seems encoded (base64, hex, binary)
+      3. Try likely encodings: paste the text into CyberChef and use Magic
+
+2 files scanned, 1 flag
+```
+
+A picture or a locked zip that stays closed is shown there as well, when a file stands out as near to it. Here a
+long letter names a zip that needs a password:
+
+```text
+Links: the files nearest to 1 locked zip
+
+[vault.zip] 214 bytes
+  [*] Nearest files: letter.txt (names it, same folder)
+```
+
+### Footprints in the JSON report
+
+`--json` also gives every file of a run a footprint: a small record of the traces it carries, written the same
+way for each. The clue round compares them to say how near two files are (see [Linking files](#linking-files));
+the screen doesn't show them. Here is the one for `hint.txt` from
+`python flagscan.py sample samples/footprints.zip --json footprints.json`, spread over more lines than the
+report uses:
+
+```json
+{"number": 2, "name": "hint.txt",
+ "places": [{"inside": 1, "how": "zip", "name": "hint.txt",
+             "times": [{"what": "modified", "when": "2026-12-01 14:02:00", "source": "zip", "clock": "local"}]}],
+ "made_by": {"camera": [], "author": [], "program": []}, "times": [],
+ "mentions": [{"name": "photo.jpg", "whole": true, "files": [3], "locked_in": [], "where": "its text"}],
+ "more_mentions": false, "locked": [], "late": false, "problem": null}
+```
+
+It was found in file 1 (the zip), which says it was last changed at 14:02, and its text names file 3.
+
+| Key | What it holds |
+|---|---|
+| `number`, `name` | the file's number in the run, and what the report calls it. Names repeat, so every link between files is a number; each block under `files` has it too |
+| `places` | where the file was found: inside which file (`null` for one you gave), how, the name it has there (`null` if it has none, and flagscan made one up for the report), and the times kept for it there. The same bytes found twice in one file you gave have one footprint, with both places |
+| `made_by` | the camera, author and program that the file's own fields name |
+| `times` | the times written inside the file itself, such as when a photo was taken |
+| `mentions` | the other files its text names, in full (`photo.jpg`) or without the ending (`photo`, with `"whole": false`). The second is a weaker sign, so it is looked for only in texts of 1,000 characters or fewer. `locked_in` gives the zips that hold a file of that name behind a password |
+| `more_mentions` | `true` when there may be more: only the first 1 MB of a text file, and the first 100 characters of a comment or a field, are looked through, and 100 names are kept |
+| `locked` | the names of the files locked inside it |
+| `late` | `true` for a file the clue round got out of a picture (see [Linking files](#linking-files)) |
+| `problem` | what went wrong, if a file's traces couldn't be read |
+
+A time is kept as it was written, and `clock` says which clock that is: `UTC`, a time zone (`+08:00`), or
+`local`, the time of day wherever it was written. A zip keeps local time and often UTC too; then both are there.
+A footprint never says what opened a picture, and it leaves out where a photo was taken.
+
+What the clue round did with them is in two other lists. `links` has each picture that a clue opened, with the
+clue, the file it came from, and its points, sign by sign. `closed` has each picture and locked zip that stayed
+closed and got a line, with the files nearest to it and their points.
 
 ### What a scan saves
 
@@ -369,8 +496,11 @@ explains each setting beside it.
   - how many things one file's scan may examine (200);
   - the longest chain of decodings (6);
   - how long one outside tool may run (120 seconds);
-  - how many files from a disk image or a capture are scanned.
+  - how many files from a disk image or a capture are scanned;
+  - how many clues steghide tries: 20 a picture (`clues`), and 100 from the other files in a run (`clue_tries`).
 - **`[limits.brief]` and `[limits.full]`**: a profile's own limits, put on top of `[limits]` for its scans.
+- **`[nearness]`**: how many points each sign is worth that one file helps to open another (see
+  [Linking files](#linking-files)). Changing them changes the order in which clues are tried.
 - **`[next_actions]`**: the advice for each file type, where `{file}` stands for the file's name.
 
 ## Samples and tests
@@ -384,7 +514,7 @@ python -m unittest discover -s tests
 start with `sample`, so `python flagscan.py sample samples/base64.txt` shows a check at work. The tests make
 their own fresh copy of the samples and check what flagscan says about each one.
 
-The whole suite has 1,120 tests. It takes about 12 minutes on Windows and 6 in WSL, most of it spent in the
+The whole suite has 1,271 tests. It takes about 15 minutes on Windows and 6 in WSL, most of it spent in the
 outside tools. Without Pillow, the 62 tests that need it are skipped.
 
 [UPDATE.md](UPDATE.md) logs every change since v1.0 and lists the ideas waiting to be built.

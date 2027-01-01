@@ -32,6 +32,7 @@ conversation (pings, ARP, USB) counted by protocol.
 """
 import hashlib
 from collections import Counter
+from urllib.parse import unquote
 
 from .. import capture, tools
 from ..filetype import EXTENSIONS, identify
@@ -207,8 +208,10 @@ def network_capture(target, context):
     for _, folder, name, data, message in files_chosen:
         how = f"sent {SENT[folder]}"
         about = f", {message.about()}" if message else ""
+        # its own name, for its footprint (Step 50): tshark numbers a repeated one, and writes / as %2f
+        own_name = unquote(capture.basename(message.uri) if message else name)
         findings.append(Finding(Kind.DATA, f"{how}: {name} ({_plural(len(data), 'byte')}){about}", check="network_capture",
-                                data=Target(name=name, data=data, origin=f"{target.name}, {how}{about}")))
+                                data=Target(name=name, data=data, origin=f"{target.name}, {how}{about}", own_name=own_name)))
     if too_big:
         listed_big = ", ".join(f"{name} ({_megabytes(len(data))})" for _, _, name, data, _ in too_big[:10])
         listed_big += f" and {len(too_big) - 10:,} more" if len(too_big) > 10 else ""

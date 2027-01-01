@@ -5,7 +5,7 @@ the decoders' strictness.
 import unittest
 
 import make_samples
-from tests.helpers import blocks, run, sample, usable
+from tests.helpers import FEW_TRIES, blocks, run, sample, usable
 from toolkit import decoding
 from toolkit.checks.flag_search import flag_pattern
 
@@ -23,7 +23,7 @@ class HowTheFlagWasReached(unittest.TestCase):
         # samples whose flag only --profile full finds are checked in test_wide_pixels
         with_how = [s for s in usable(make_samples.SAMPLES) if s.how and s.profile == "quick"]
         self.assertTrue(with_how)
-        _, out, _ = run("sample", *(sample(s.name) for s in with_how))
+        _, out, _ = run("sample", *(sample(s.name) for s in with_how), clue_tries=FEW_TRIES)
         report = blocks(out)
         for s in with_how:
             with self.subTest(sample=s.name, why=s.about):
@@ -164,7 +164,7 @@ class ReadableResults(unittest.TestCase):
         return [line.strip()[len(marker):] for line in block.splitlines() if line.strip().startswith(marker)]
 
     def test_every_sample_shows_exactly_its_readable_messages(self):
-        _, out, _ = run("sample", *(sample(s.name) for s in usable(make_samples.SAMPLES)))
+        _, out, _ = run("sample", *(sample(s.name) for s in usable(make_samples.SAMPLES)), clue_tries=FEW_TRIES)
         report = blocks(out)
         for s in usable(make_samples.SAMPLES):
             with self.subTest(sample=s.name, why=s.about):

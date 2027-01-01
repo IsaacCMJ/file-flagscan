@@ -9,7 +9,7 @@ Checks never start a program themselves. They ask this module, which:
   4. collects what it printed and every new file it wrote in the folder, or in folders it made
      there; what it printed is kept as bytes too, for a program that writes data rather than text
      (zsteg -E);
-  5. deletes the folder again, even after an error.
+  5. deletes the folder again, even after an error, and even when that takes a few tries (Step 25b).
 Programs that read the same file can share one folder, a Place, so the file is written once (Sleuth
 Kit on a disk image, Step 36). For a program in WSL, a place is a folder inside WSL itself: WSL reads
 a file in a Windows folder through its file sharing, about 30 times slower (fls on a 210 MB disk:
@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from .model import Finding, Kind
 
 DEFAULT_SECONDS = 120   # the longest one program may run ('tool_seconds' under [limits] in flagscan.toml)
+REMOVE_SECONDS = 2      # the longest to keep trying to delete a program's folder
 
 
 @dataclass(frozen=True)
@@ -155,7 +156,20 @@ def run(name, args, files=None, seconds=DEFAULT_SECONDS, place=None):
         _write(folder, files)
         return _run_in(name, location, args, folder, False, seconds, collect=files)
     finally:
+        _remove(folder)
+
+
+def _remove(folder):
+    """Delete a program's folder and everything in it. After a program in WSL has ended, WSL holds on to the
+    Windows folder it ran in for some milliseconds more (4 to 15 were measured), and until then Windows doesn't
+    delete it. So this tries again until the folder is gone, for REMOVE_SECONDS at most; one that is still in use
+    then stays, since a scan shouldn't stop over it."""
+    until = time.monotonic() + REMOVE_SECONDS
+    while True:
         shutil.rmtree(folder, ignore_errors=True)
+        if not os.path.lexists(folder) or time.monotonic() > until:
+            return
+        time.sleep(0.002)
 
 
 def _write(folder, files):
@@ -313,7 +327,7 @@ class Place:
         if inside:
             _remove_in_wsl(inside)
         if here:
-            shutil.rmtree(here, ignore_errors=True)
+            _remove(here)
 
 
 def _make_in_wsl(files, seconds):

@@ -53,7 +53,10 @@ capture_streams = 50   # the most conversations from one network capture that ar
                        # order they started; encrypted ones (TLS, SSH) are listed, never followed (Step 29)
 capture_files = 50     # the most files sent in one network capture (over HTTP, FTP, TFTP, SMB, email) that are scanned
 strings = 500    # the most strings from one binary file that are run through the decoders (each takes 3 to 15 ms)
-clues = 20       # the most passphrase clues (short texts found in a picture) steghide tries, best-looking first
+clues = 20       # the most passphrase clues (short texts found in a picture) steghide tries, best-looking first;
+                 # and the most more a picture gets at the end of the run, from the other files (Step 49), in the
+                 # order [nearness] gives them
+clue_tries = 100   # the most tries of those clues from the other files in one run, over all the pictures
 
 # A profile can have limits of its own, put on top of the ones above for its scans (Step 38).
 # The brief scan's: fewer files followed, fewer strings and pieces of text decoded.
@@ -78,7 +81,24 @@ disk_files = 1000
 capture_streams = 200
 capture_files = 200
 clues = 50
+clue_tries = 500
 tool_seconds = 600
+
+# How near a file is to a picture or a zip that is still closed (Step 51): what each sign that it helps to
+# open it is worth. The clue round tries the pair of a clue and a picture with the most points first, and nothing
+# is left out for having few. Whole numbers, set by hand: more points for a sign means it is believed more.
+[nearness]
+after_a_label = 4       # the clue stands after a label: "password", "key"...
+by_a_person = 2         # or in a place a person writes (a comment, a title), or it is a short file's whole text
+names_it = 6            # the clue's line names the closed file, or its file's text does when that line names no file
+names_another = -3      # they name another file instead
+says_its_name = 3       # its file's text says the closed file's name without the ending: "the cat one"
+names_match = 3         # the two files' names share a word or a number few others have: cat.jpg and cat_note.txt
+same_folder = 3         # the two files are in the same folder, or in the same zip
+next_folder = 1         # one is a folder further (or a zip, which counts as one)
+changed_together = 1    # they were changed within 5 minutes of each other, and few other files were
+came_out = 5            # the clue's file came out of a picture that steghide opened
+many_clues = -4         # the clue's file offers more than 5 clues, as a settings file does
 
 # What you could do next, for each file type the tool recognises.
 # {file} is replaced by the name of the file being scanned.

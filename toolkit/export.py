@@ -13,7 +13,9 @@ twice. Without --save, the last line says how many files stayed in memory.
 
 --json writes everything the screen shows, as data: for each file its name, size, SHA-256, type,
 what it was found inside, each step with its outcome, each finding, the next actions and where it
-was saved; then every flag. It never writes over a file either (report (1).json).
+was saved; then every flag, what the clue round opened (Step 49), and each file's footprint, a line
+each (Step 50: the traces it carries, which the screen doesn't show; see toolkit/footprint.py). It never
+writes over a file either (report (1).json).
 """
 import hashlib
 import json
@@ -81,16 +83,22 @@ class Saver:
     def __init__(self, write):
         self.write = write
         self.beside = {}      # SHA-1 of each file the checks already saved beside a file given -> its path
-        self.made = []        # (folder, how many files went in), in the order the folders were made
+        self.made = []        # [folder, how many files went in], in the order the folders were made
         self.inside = 0       # every file found inside, over the whole run
         self.to_save = 0      # those not saved beside a file already: what --save keeps
-        self.wanted = self.folder = None
-        self.used, self.count = set(), 0
+        self.last = {}        # each file given -> where its folder stood when its scan ended (Step 49)
+        self.path = self.wanted = self.folder = self.entry = None
+        self.used = set()
 
-    def start(self, path):
-        """A new file given: what is found inside it goes in a folder of its own, made when needed."""
-        self._close()
-        self.wanted, self.folder, self.used, self.count = folder_for(path), None, set(), 0
+    def start(self, path, again=False):
+        """A new file given: what is found inside it goes in a folder of its own, made when needed. `again`:
+        the clue round going back to a file given (Step 49), whose files go on in the folder its scan made."""
+        self._keep()
+        self.path = path
+        if again and path in self.last:
+            self.wanted, self.folder, self.used, self.entry = self.last[path]
+        else:
+            self.wanted, self.folder, self.used, self.entry = folder_for(path), None, set(), None
 
     def remember(self, written):
         """Files the checks' own saving just wrote ({SHA-1: path}): not saved a second time."""
@@ -115,13 +123,15 @@ class Saver:
             if self.folder is None:
                 self.folder = free_folder(self.wanted)
                 os.makedirs(self.folder)
+                self.entry = [self.folder, 0]
+                self.made.append(self.entry)
             path = self._free(os.path.join(self.folder, *parts))
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "xb") as handle:   # x: never over a file, even one made a moment ago
                 handle.write(target.data)
         except OSError as problem:
             return None, [Finding(Kind.WARNING, f"could not save {target.name}: {problem.strerror}", check="save")]
-        self.count += 1
+        self.entry[1] += 1
         return path, []
 
     def _free(self, path):
@@ -134,18 +144,17 @@ class Saver:
         self.used.add(os.path.normcase(path).lower())
         return path
 
-    def _close(self):
-        if self.folder is not None and self.count:
-            self.made.append((self.folder, self.count))
+    def _keep(self):
+        if self.path is not None:
+            self.last[self.path] = (self.wanted, self.folder, self.used, self.entry)
 
     def lines(self):
         """The lines for the end of the report."""
-        self._close()
-        self.folder = None
+        made = [(folder, count) for folder, count in self.made if count]
         if not self.write:
             return [f"{_plural(self.to_save, 'file')} found inside: add --save to keep them"] if self.to_save else []
-        if self.made:
-            return [f"saved {_plural(count, 'file')} in {folder}{os.sep}" for folder, count in self.made]
+        if made:
+            return [f"saved {_plural(count, 'file')} in {folder}{os.sep}" for folder, count in made]
         if self.to_save:   # every one failed: each block says why
             return ["nothing saved: see the warnings above"]
         if self.inside:
@@ -164,13 +173,19 @@ class JsonReport:
     def __init__(self, prefix, profile, tools_line):
         self.head = {"prefix": prefix, "profile": profile, "tools": tools_line}
         self.files, self.flags = [], []
+        self.links = []   # what the clue round opened (Step 49): for each, the picture, the passphrase, where
+                          # the clue came from, the hidden file, and the points it had and why (Step 51)
+        self.closed = []  # what stayed closed and has files that stand out as near: those, with their points (Step 51)
 
-    def add(self, target, findings, saved_as=None):
-        """One block: the file's facts, its steps, what it lists and its next actions."""
+    def add(self, target, findings, saved_as=None, in_links=False):
+        """One block: the file's facts, its steps, what it lists and its next actions. `in_links` for a block of
+        the Links section (Step 49): a picture shown again with what the clue round did to it, or a block of
+        the hidden file it gave."""
         steps = [finding for finding in findings if finding.kind is Kind.STEP]
         shown = listed(findings, said_by(steps))
         _, kind = identify(target.data)
         self.files.append({
+            "number": target.footprint.number if target.footprint is not None else None,   # its footprint's (Step 50)
             "name": target.name,
             "size": len(target.data),
             "sha256": hashlib.sha256(target.data).hexdigest(),
@@ -183,18 +198,23 @@ class JsonReport:
             "findings": [{"kind": finding.kind.value, "text": finding.message, "check": finding.check,
                           "where": finding.where, "how": finding.how} for finding in shown],
             "next_actions": [finding.message for finding in findings if finding.kind is Kind.NEXT],
+            "in_links": in_links,
         })
         for finding in shown:
             entry = {"flag": finding.message, "file": target.name}
             if finding.kind is Kind.FLAG and entry not in self.flags:
                 self.flags.append(entry)
 
-    def write(self, wanted, files_scanned, summary):
+    def write(self, wanted, files_scanned, summary, footprints=()):
         """Write the report to `wanted`, or a numbered name beside it when that is taken. Returns the path."""
         path = free_name(wanted)
         document = {**self.head, "files_scanned": files_scanned, "summary": summary,
-                    "flags": self.flags, "files": self.files}
+                    "flags": self.flags, "files": self.files, "links": self.links, "closed": self.closed,
+                    "footprints": []}
         text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+        if footprints:   # a line each, so they can be read down the page, or taken out one by one
+            lines = ",\n".join("    " + json.dumps(footprint, ensure_ascii=False) for footprint in footprints)
+            text = text.removesuffix("[]\n}\n") + f"[\n{lines}\n  ]\n}}\n"
         with open(path, "xb") as handle:
             # a name read from a Linux disk can hold a byte that isn't UTF-8 (a lone surrogate here):
             # written as \udcxx, which is how JSON spells it

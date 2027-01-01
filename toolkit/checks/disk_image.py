@@ -61,11 +61,12 @@ and the files that weren't scanned counted by folder on one line.
 import os
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import timedelta
 
 from .. import history, timeline, tools
 from ..filetype import identify
-from ..model import Finding, Kind, Target
+from ..model import Finding, Kind, Target, Time
 from . import check, step
 from .archives import DEFAULT_UNPACK_MB
 from .flag_search import flag_pattern
@@ -379,6 +380,16 @@ def _read(target, context, place):
     return _report(target, context, parts, entries, notes + said, unit, has_table)
 
 
+def _kept(entry, kind):
+    """The times the disk keeps for a file, for its footprint (Step 50). FAT, exFAT and CDs write the local time, and
+    fls prints it as it stands, whatever zone it is given; the others keep UTC. FAT keeps only the day a file was
+    last read."""
+    clock = "local" if kind.startswith(("FAT", "exFAT", "ISO 9660")) else "UTC"
+    times = [Time(what, when, "disk", clock) for what, when in zip(timeline.NAMES, entry.times) if when is not None]
+    return tuple(replace(time, when=(timeline.EPOCH + timedelta(seconds=time.when)).timetuple()[:3])
+                 if time.what == "accessed" and kind.startswith("FAT") else time for time in times)
+
+
 def _numbered(path, number):
     """A path with a record's number put in before its extension, for deleted files that share one
     (Step 36: icat brings back each of them): "photos/secret.txt", 152 gives "photos/secret_152.txt"."""
@@ -434,10 +445,13 @@ def _report(target, context, parts, entries, notes, unit, has_table):
                                     check="disk_image"))
         else:
             findings.append(Finding(Kind.NOTE, f"deleted, contents gone: {label}{about(entry, *when)}", check="disk_image"))
+    kinds = {part.number: part.kind for part in parts}
     for entry in chosen:
         origin = target.name + (f", partition {entry.partition}" if has_table else "") + (", deleted" if entry.deleted else "")
+        own_name = "" if entry.path.startswith(ORPHANS) else entry.path   # for its footprint (Step 50)
         findings.append(Finding(Kind.DATA, f"inside: {name(entry)}{about(entry, 'deleted' if entry.deleted else '')}",
-                                check="disk_image", data=Target(name=name(entry), data=entry.data, origin=origin)))
+                                check="disk_image", data=Target(name=name(entry), data=entry.data, origin=origin, own_name=own_name,
+                                                                times=_kept(entry, kinds[entry.partition]))))
     stem = os.path.basename(target.name).rsplit(".", 1)[0]
     back = [entry for entry in deleted if entry.data]
     shared = Counter((entry.partition, entry.path) for entry in back)

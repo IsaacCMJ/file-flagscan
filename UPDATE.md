@@ -22,6 +22,11 @@ its own, with its own branch and pull request; when one is built, its lines move
 | 46. Exiftool reads files together | The files waiting in one scan share exiftool's runs too: on the test disk exiftool started 4 times, not 200, and the scan took 86 seconds (202 before Step 45) |
 | 47. Decode does less repeated work | Decode took 21.8 seconds instead of 33.1 over the test disk's files, and found the same in every one |
 | 48. Strings on big files | Strings took 4.3 seconds instead of 13.0 on the test disk image, and found the same |
+| 49. Clues from every file | A passphrase written in one file (a `hint.txt`, a comment, a PNG text chunk) is tried, at the end of the run, on the pictures steghide couldn't open, and the report shows it in a Links section |
+| 50. Footprints | `--json` gives every file of a run a footprint: a small record of where it was found, its name, its times, what made it, and which other files its text names. The groundwork for saying which files help each other |
+| 49b. Fewer clue tries in the tests | The tests that scan every sample together make 5 tries in the clue round, not 100 or 500: a full test run starts steghide 146 times instead of 656 |
+| 51. Nearness scoring | The clues of the other files are tried best bet first: signs that a file helps to open another (it names it, their names match, they share a folder) are worth points. The report says what spoke for a clue, and which files are nearest to a picture or a locked zip that stays closed |
+| 25b. Tool folders are removed | On Windows, every run of an outside tool in WSL left an empty folder in the temp folder (51 in a scan of four samples); now none stays |
 
 ### Step 36: faster disk images
 
@@ -160,6 +165,112 @@ its own, with its own branch and pull request; when one is built, its lines move
 - In WSL, on the 210 MB test disk image: Strings took 4.3 seconds instead of 13.0, and the whole scan
   65 seconds instead of 75. Every file examined gave the same findings.
 
+### Step 49: clues from every file
+
+- The first step of Phase 10, linking files. Each file given was scanned on its own, and steghide tried only
+  the clues found in the picture itself, before it ran. So `the password is old pier` in a `hint.txt` given
+  beside `photo.jpg` was never tried on it, and nor was a clue read later in the same scan (a hint after the
+  picture in the same zip). Now, once the last file has been read, a clue round tries the clues found
+  anywhere in the run on each picture steghide read but couldn't open. The order of the files doesn't matter.
+- A clue is what steghide's own clues are (a comment, a metadata field, a decoded line), and now also a PNG's
+  text chunk, a zip's comment, and a text file's own text: every value after `password`, `passphrase`,
+  `pass`, `key` or `secret`, and the whole text when it holds 40 characters or fewer. The round is a
+  depth-first search (Isaac's choice, over a weighted search that would need a weighting system): the clues
+  from the files given go first — labelled values, then places a person writes, then the rest, the best on
+  every picture before the next — and when a picture opens, the clues in what came out are tried on the
+  pictures still closed before the search goes back, so a chain is followed to its end first. A picture gets
+  up to 20 more (the `clues` limit, 50 with `--detailed`), and a run makes at most 100 tries (`clue_tries`
+  under `[limits]`, 500 with `--detailed`). No passphrase is tried twice on a picture, and nothing is
+  guessed: only the texts found, as they are written.
+- The report has a Links section after the last file: a line saying what it will try, a short block for each
+  picture it tried, and each hidden file's own block after its picture. The scan's blocks stay as they were.
+  What comes out is saved beside the file it came from and scanned, and its clues join the search, so a chain
+  (a hint, a picture, a password inside it, a second picture) goes on. A picture that comes out joins too, and
+  also gets the clues tried before it was found. `--json` marks the section's blocks (`in_links`) and lists
+  what opened what (`links`).
+- A clue with a zero byte in it is left out, as no program can be given one. A try that crashes is a warning in
+  its picture's block, and the round goes on.
+- A try takes 4 ms in WSL on the 4 KB sample and 80 ms on a 2 MB photo; from Windows about half a second, as
+  each starts WSL. Over the samples, where 25 pictures wait, the round's 100 tries took 0.6 seconds in WSL.
+
+### Step 50: footprints
+
+- The groundwork for saying how near two files of a run are, near meaning that one helps to open or solve the
+  other. That can only be worked out from traces that were written down, and most were thrown away: a zip's
+  time for each file was never read, and two zips that each held an `inner.zip` gave two different `hint.txt`
+  files with the same line, "inner.zip, inside the zip". Now every file gets a footprint, a small record of
+  its traces, in the `--json` report. Nothing is scored yet, no clue is tried in a different order, and the
+  screen is the same as before.
+- What it holds: the file's number in the run (every link between files is a number, as names repeat); each
+  place it was found in, with the name and the times it has there; the camera, author and program that made it;
+  the times written inside it; the other files its text names; and the names locked inside it.
+- Each time is kept as it was written, with what kept it and on which clock: a zip's local time, and the exact
+  UTC time many zip programs add; a tar's, a gzip's and a PNG's UTC; a camera's local time, with its time zone
+  if the camera said it. FAT disks and CDs keep local time, the other disks UTC. For a file you give, it is the
+  time your own disk has. GPS positions are left out.
+- A file is named by its whole name (`photo.jpg`), or by its name without the ending (`photo`), a weaker sign
+  that is kept apart and looked for only in texts of 1,000 characters or fewer. Capitals don't matter, a name
+  can hold spaces or stand among Chinese characters, and a name that is part of a longer one doesn't count. The
+  first 1 MB of a text file is looked through, and the comments, fields and decoded texts of any file.
+- A footprint holds only what is known before a clue is tried: it is finished before the clue round starts, and
+  never says what opened a picture. Otherwise a model trained on footprints would learn to read the answer. A
+  file that comes out during the round gets its own, marked `late`, and changes none of the others.
+- In WSL it costs about half a millisecond for a small file, 40 for a megabyte of ordinary text, and 300 for a
+  megabyte of nothing but file names. Until the last file has been read the texts wait in memory, packed to
+  about a third of their size.
+
+### Step 49b: fewer clue tries in the tests
+
+- A change to the tests only, built after Step 50. Since Step 49, scanning all the samples in one run also tries
+  the clues of each on the pictures of the others. Six tests do that, though none of them is about the clue round,
+  so a full test run started steghide 656 times instead of 112, at about 0.45 seconds each from Windows. Those six
+  now make 5 tries, enough for the round to run, and a full test run starts steghide 146 times: about 4 minutes
+  less on Windows.
+
+### Step 51: nearness scoring
+
+- The clue round judged each clue alone: a word after `password` went before any other, whatever file it came
+  from. So 30 values in a settings file, read first, used up both pictures' 20 tries, and the hint beside each
+  picture never got one. Now a clue and a picture are judged together, by how near their files are, near meaning
+  that the one helps to open the other. Each sign of that is worth points: the clue's line names the picture
+  (6), its file came out of a picture that opened (5), the two names share a word few others have (3), the files
+  are in the same folder (3). Naming another file (-3) and offering more than 5 clues (-4) take points off. In
+  the new sample, `nearness.zip`, both pictures open with the first clue tried on them; before, neither did.
+- There is one list of every clue and every picture, and the pair with the most points always goes next (Isaac's
+  choice). This is the weighted search that Step 49 did without, as there was no weighting system yet, and it
+  replaces the depth-first one: coming out of a picture is now a sign, not a rule. A clue's own kind is worth
+  points like any other sign. When points are equal, the kind decides, then what was found first.
+- The points are set by hand and are in `flagscan.toml`, under `[nearness]`. They only decide the order: no clue
+  is left out for having few, and the limits are the same. A run that never reached a limit opens what it did.
+- A hint that says what its password is for gives a clue now: "the password for cat.jpg is milk", "password
+  (cat.jpg): milk". Between the label and the value there may be up to 40 characters that start with "for", "of"
+  or "to", or stand in brackets.
+- The report says what spoke for a clue that opened a picture: `a clue from photo_hint.txt, after "password"
+  (names match, same folder)`. A picture or a locked zip that stays closed gets a line with the files nearest to
+  it, unless more than 3 are equally near: where to look yourself, as flagscan can't try a password on a zip, and
+  a long hint isn't tried whole. `--json` has the points of both, sign by sign (`links` and `closed`).
+- Tried on 19 kinds of made-up challenge, 12 to 40 random ones of each, with a stand-in for steghide: every
+  picture that could be opened was opened in all 19, and in 10 with Step 49's order. They were made up to find
+  the design's mistakes, so they don't say how often it helps on real ones.
+- In one run over all 179 samples, 3 of the 28 pictures that steghide couldn't open at first were opened
+  within the 100 tries: both in `nearness.zip`, and `steghide_passphrase.jpg`, with a clue from another
+  picture's comment. 3 others got a line with their nearest file: 1 is right, and 2 only share a common word
+  with it ("in", "after"), as the samples have nothing to do with each other.
+- Working out the points takes 0.03 seconds for 100 texts and 50 pictures, and about 7 seconds for 5,000 texts
+  and 300 pictures (on Windows). Only the clues are kept until the round, not the files they came from.
+
+### Step 25b: tool folders are removed
+
+- A fix to Step 25, built after Step 51. An outside tool runs in a folder of its own in the computer's temp
+  folder, which flagscan deletes when the tool is done. On Windows only the files in it went: WSL holds on to the
+  folder for 4 to 15 milliseconds after its program has ended, Windows doesn't delete a folder in use, and
+  flagscan tried once and ignored the error. So every run of a tool in WSL left an empty folder behind: 51 in a
+  scan of four samples, and about 55,000 on one computer in five weeks.
+- flagscan now tries again until the folder is gone, for 2 seconds at most. That adds about 12 milliseconds to a
+  run of a tool, which itself takes about 400. The report is the same.
+- The empty folders left by earlier versions stay until you delete them. They are in `%TEMP%`, and their names
+  start with `flagscan-tool-`.
+
 ## Next
 
 The next step is picked from Waiting.
@@ -261,13 +372,15 @@ The next step is picked from Waiting.
 - TLS with a key log file (`SSLKEYLOGFILE`); logins sent in the open (FTP, telnet, HTTP basic auth).
 
 **Passwords and passphrases**
-- Passphrase clues: try a picture's clues again at the end of the scan, try clues from the other files of
-  the same run, and leave out a clue that is really a flag.
+- Passphrase clues: leave out a clue that is really a flag. (Step 49 tries the clues found anywhere in the
+  run, later in the same scan too.)
 - Try the clues as zip passwords, once flagscan can test one.
 - An opt-in word list (`--wordlist`, rockyou) for locked zips and steghide.
 
 **Linking files together (the long-term goal):** what one file reveals (a password, a key, a hint) is tried
-on the others. A first piece: when a decoded message mentions a password, suggest trying it on the other files.
+on the others. Step 49 does it for steghide: every file's clues are tried on the pictures it couldn't open.
+Step 51 tries the likeliest first. Still waiting: the same clues as zip passwords, a decoded message that
+mentions a password pointed out for the other files, and points learned from real tries instead of set by hand.
 
 ### Output and comfort
 

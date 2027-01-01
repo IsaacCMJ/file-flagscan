@@ -5,8 +5,10 @@ The last class runs real tools (steghide, exiftool) and is skipped where they ar
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -133,6 +135,31 @@ class Running(unittest.TestCase):
         self.assertIn("stopped after 120 seconds", warning.message)
 
 
+class FoldersRemoved(unittest.TestCase):
+    """A tool's folder goes even when it is still in use at first, as a Windows folder is for some milliseconds after a
+    program in WSL has ended (Step 25b)."""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(prefix="flagscan-test-")
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+        Path(self.folder, "in.bin").write_bytes(b"x")
+
+    def test_as_soon_as_it_is_let_go(self):
+        # Windows doesn't remove a folder that a running program was started in (Linux does)
+        program = subprocess.Popen([sys.executable, "-c", "import time; print('started', flush=True); time.sleep(0.3)"],
+                                   cwd=self.folder, stdout=subprocess.PIPE)
+        with program:
+            program.stdout.readline()
+            tools._remove(self.folder)
+            self.assertFalse(os.path.exists(self.folder))
+
+    def test_one_that_is_never_let_go_doesnt_stop_the_scan(self):
+        with mock.patch.object(tools, "REMOVE_SECONDS", 0.05), mock.patch.object(tools.shutil, "rmtree") as tried:
+            tools._remove(self.folder)
+        self.assertGreater(tried.call_count, 1)
+        self.assertTrue(os.path.exists(self.folder), "it stays, and nothing is raised")
+
+
 class SharedPlace(unittest.TestCase):
     """One folder for several runs on the same files (Step 36: Sleuth Kit on a disk image)."""
 
@@ -243,8 +270,10 @@ class RealPlaceInWsl(unittest.TestCase):
         image = make_samples.fat12_image({"a.txt": b"hello\n"})
         with mock.patch.object(tools, "WSL_SPARE", 1 << 60), tools.Place({"in.bin": image}) as place:
             listing = tools.run("fls", ["-r", "-p", "in.bin"], place=place)
-            self.assertFalse(place.folder("WSL")[1])
+            folder, in_wsl = place.folder("WSL")
+        self.assertFalse(in_wsl)
         self.assertIn("a.txt", listing.output)
+        self.assertFalse(os.path.exists(folder), "removed when the place is closed")
 
 
 class CommandLine(unittest.TestCase):
@@ -286,6 +315,14 @@ class RealTools(unittest.TestCase):
         self.assertEqual(result.code, 0)
         self.assertRegex(result.output, r"File Name\s*: note\.txt")
         self.assertRegex(result.output, r"File Size\s*: 19 bytes")
+
+    def test_its_folder_is_gone_afterwards(self):
+        # from Windows an empty folder stayed in the temp folder after every run of a tool in WSL, until Step 25b
+        made, make = [], tempfile.mkdtemp
+        with mock.patch.object(tools.tempfile, "mkdtemp", lambda **given: made.append(make(**given)) or made[-1]):
+            result = tools.run("exiftool", ["in.txt"], files={"in.txt": b"is its folder still there?"})
+        self.assertTrue(result.ran)
+        self.assertEqual([os.path.exists(folder) for folder in made], [False])
 
 
 if __name__ == "__main__":
