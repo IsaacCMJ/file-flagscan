@@ -31,9 +31,12 @@ knows about this file, and left out when it is:
   * in a program (ELF, Windows .exe), anything flagscan can't open: machine code matches binwalk's
     short firmware signatures by chance (one ordinary Linux program gave over a dozen made-up
     "ESP32 firmware images").
+  * on a disk image, inside a file the disk image check scans itself (Step 36): one note names
+    those files, as hidden files does (see DiskFiles in hidden_files.py).
 Every other find gets a note, and what flagscan can open itself (a bzip2 stream, a tar, a picture)
 is also cut out from where it starts to the end of the file and scanned as its own block (Isaac's
-choice "note + scan what it opens"), at most 20 per file ('hidden' under [limits]).
+choice "note + scan what it opens"), at most 20 per file ('hidden' under [limits]). A PNG, JPEG or
+zip piece stops where that file really ends (Step 36).
 
 A piece cut out of a file binwalk already read isn't read again: its bytes were searched as part
 of that file, so binwalk would only repeat the same finds. Such pieces (hidden-files' finds, a
@@ -56,7 +59,7 @@ from ..filetype import identify
 from ..model import Finding, Kind, Target
 from . import check, step
 from .archives import DEFAULT_UNPACK_MB
-from .hidden_files import ARCHIVES, DEFAULT_MAX_HIDDEN, END_FINDERS
+from .hidden_files import ARCHIVES, DEFAULT_MAX_HIDDEN, END_FINDERS, disk_files, piece, skipped_names
 
 ROW = re.compile(r"^(\d+)\s+0x[0-9A-Fa-f]+\s+(\S.*?)\s*$", re.MULTILINE)   # DECIMAL  HEXADECIMAL  DESCRIPTION
 HEADER = "DESCRIPTION"   # binwalk prints its table's header even when it finds nothing (an empty file too)
@@ -252,23 +255,36 @@ def binwalk(target, context):
             ends[start] = _extent(target.data, start, kind, cap)
         return ends[start]
 
-    new = []
+    new, skipped, disk = [], [], None
     for offset, description in table:
         if offset in offsets or (offset == 0 and type_key not in UNOPENED):
             continue   # hidden-files found it already, or it is this file itself
         if NOT_FILES.search(description) or _already_known(offset, description, known, end_of):
             continue
+        if disk is None:   # found when first needed: on a big disk image, finding its files takes a moment
+            disk = disk_files(target, context) or False
+        span = disk.holding(offset) if disk else None
+        if span:   # in a file the disk image check scans itself (Step 36)
+            skipped.append((offset, span))
+            continue
         kind = _kind_at(target.data, offset)
         if type_key in PROGRAMS and kind in UNOPENED:
             continue   # in machine code, a signature flagscan can't follow is most likely chance
         new.append((offset, description, kind))
+    left = ([] if not skipped else
+            [Finding(Kind.NOTE, f"binwalk: {len(skipped)} find{' is' if len(skipped) == 1 else 's are'} in "
+                     f"{'a file' if len(skipped) == 1 else 'files'} the disk image check scans itself, so "
+                     f"{'it isn' if len(skipped) == 1 else 'they aren'}'t cut out again: "
+                     f"{skipped_names(skipped, 'find', 'at')}", check="binwalk")])
+    also = f", {len(skipped)} skipped" if skipped else ""
     if not new:
-        return [step("binwalk", "nothing new in its only find" if len(table) == 1
-                     else f"nothing new in its {len(table)} finds")]
+        return [step("binwalk", ("nothing new in its only find" if len(table) == 1
+                                 else f"nothing new in its {len(table)} finds") + also + (" (see below)" if also else ""))] + left
 
     most = context.config.get("limits", {}).get("hidden", DEFAULT_MAX_HIDDEN)
     stem = os.path.basename(target.name).rsplit(".", 1)[0]
-    findings = [step("binwalk", f"{len(new)} find{'s' if len(new) != 1 else ''} hidden files didn't make (see below)")]
+    findings = [step("binwalk", f"{len(new)} find{'s' if len(new) != 1 else ''} hidden files didn't make{also} (see below)")]
+    findings += left
     cut = set()
     for offset, description, kind in new[:most]:
         findings.append(Finding(Kind.NOTE, f"binwalk: {description} (at 0x{offset:x})", check="binwalk"))
@@ -276,7 +292,7 @@ def binwalk(target, context):
             cut.add(offset)
             new_name = f"{stem}_binwalk_0x{offset:x}.{kind}"
             findings.append(Finding(Kind.DATA, f"cut out: {new_name}", check="binwalk",
-                                    data=Target(name=new_name, data=target.data[offset:],
+                                    data=Target(name=new_name, data=piece(target.data, offset, kind),
                                                 origin=f"{target.name}, binwalk at offset 0x{offset:x}",
                                                 skip_checks=("hidden_files", "binwalk"))))
     if len(new) > most:

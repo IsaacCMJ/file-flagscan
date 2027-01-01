@@ -124,7 +124,7 @@ class ToolsLine(unittest.TestCase):
 
     def test_without_a_tool_option_it_is_as_before(self):
         self.assertEqual(self.line(None), "tools: steghide (this system); binwalk (WSL); missing: stegseek, zsteg, "
-                         "pngcheck, exiftool, mmls, fls, tsk_recover, tshark, node  (see --tools)")
+                         "pngcheck, exiftool, mmls, fls, icat, tshark, node  (see --tools)")
 
     def test_no_tools(self):
         self.assertEqual(self.line(set()), "tools: off for this scan (--no-tools)")
@@ -135,10 +135,10 @@ class ToolsLine(unittest.TestCase):
 
     def test_every_tool_named(self):
         self.assertEqual(self.line(set(tools.CHOICES)), "tools: steghide (this system); binwalk (WSL); missing: zsteg, "
-                         "pngcheck, exiftool, mmls, fls, tsk_recover, tshark  (see --tools)")
+                         "pngcheck, exiftool, mmls, fls, icat, tshark  (see --tools)")
 
     def test_sleuthkit_stands_for_its_three_programs(self):
-        self.assertEqual(self.line({"sleuthkit"}), "tools: none found; missing: mmls, fls, tsk_recover; off for this "
+        self.assertEqual(self.line({"sleuthkit"}), "tools: none found; missing: mmls, fls, icat; off for this "
                          "scan: steghide, zsteg, pngcheck, exiftool, binwalk, tshark  (see --tools)")
 
 

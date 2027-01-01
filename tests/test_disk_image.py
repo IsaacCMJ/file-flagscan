@@ -1,13 +1,15 @@
-"""Tests for Step 28: disk images, read with Sleuth Kit (mmls, fls, tsk_recover).
+"""Tests for Step 28: disk images, read with Sleuth Kit (mmls, fls, icat; tsk_recover up to Step 36).
 
 The partition tables below are what the real mmls said (Sleuth Kit 4.12.1). Most tests stand in a
 fake Sleuth Kit (FakeSleuthKit below), so they give the same answer on any machine. RealSleuthKit
 runs the real programs on the samples and is skipped where Sleuth Kit isn't installed.
 """
+import contextlib
 import shutil
 import struct
 import tempfile
 import unittest
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
@@ -24,7 +26,7 @@ from toolkit.tools import Result
 
 PREFIX = make_samples.PREFIX
 CHECK = checks.load_checks()["disk_image"]
-SLEUTH_KIT = ("mmls", "fls", "tsk_recover")
+SLEUTH_KIT = ("mmls", "fls", "icat")
 MISSING = {name: Result(name) for name in SLEUTH_KIT}
 WHEN = "2026-12-07 10:30:00 (UTC)"   # fls -z UTC (Step 28b)
 NO_TIME = "0000-00-00 00:00:00 (UTC)"   # how fls shows a time the file system doesn't keep
@@ -85,9 +87,15 @@ REAL_TIMES = (datetime(2026, 12, 7, 10, 30, tzinfo=timezone.utc).timestamp(),
               datetime(2026, 12, 7, 10, 30, tzinfo=timezone.utc).timestamp())
 
 
-def line(path, size=5, deleted=False, kind="r", number="4", realloc=False, when=WHEN):
+def number_for(path):
+    """A record number of its own for a path, for a listing line that doesn't give one: icat copies a
+    file by its number (Step 36), so the fake below finds a file's path by it."""
+    return str(1000 + zlib.crc32(path.encode("utf-8")) % 900000)
+
+
+def line(path, size=5, deleted=False, kind="r", number=None, realloc=False, when=WHEN):
     """One line of `fls -z UTC -r -p -l`, the way Sleuth Kit 4.12 writes it, all four times `when`."""
-    head = f"{kind}/{kind} {'* ' if deleted else ''}{number}{'(realloc)' if realloc else ''}"
+    head = f"{kind}/{kind} {'* ' if deleted else ''}{number or number_for(path)}{'(realloc)' if realloc else ''}"
     return f"{head}:\t{path}\t{when}\t{when}\t{when}\t{when}\t{size}\t0\t0"
 
 
@@ -95,7 +103,7 @@ def listing(*lines):
     return "\n".join(lines) + "\n"
 
 
-# what fls and tsk_recover gave for the FAT sample (disk_fat.img)
+# what fls and icat gave for the FAT sample (disk_fat.img)
 FAT_LISTING = listing(line("notes.txt", 28, number="4"), line("photos", 1024, kind="d", number="6"),
                       line("photos/cat.txt", 33, number="150"), line("photos/secret.txt", 29, deleted=True, number="152"),
                       line("sample{in_a_long_name}.txt", 21, number="10"), line("$MBR", 512, kind="v", number="11443"),
@@ -121,17 +129,19 @@ FOURK = make_samples.gpt_disk([(34, make_samples.fat12_image({"readme.txt": FOUR
 
 
 class FakeSleuthKit:
-    """Stands in for tools.run. mmls answers `table`. fls answers with the listing in `listings` for
-    the -o it was given (None: no -o, a file system on its own), or says it can't read one that isn't
-    there. tsk_recover writes the files in `copied` (keyed the same way) under out/. `answers` gives a
-    program a fixed Result instead. It remembers every command. Any other outside program looks
-    missing, so a whole scan stays about the disk check."""
+    """Stands in for tools.run and tools.run_each. mmls answers `table`. fls answers with the listing
+    in `listings` for the -o it was given (None: no -o, a file system on its own), or says it can't
+    read one that isn't there. icat, run once for many files (Step 36), copies out what `copied` holds
+    for the same -o, by path or by record number (the listing says which path a number is); a file
+    not there doesn't come out, as when icat fails. `answers` gives a program a fixed Result instead.
+    It remembers every command, an icat run with all its numbers after the arguments. Any other
+    outside program looks missing, so a whole scan stays about the disk check."""
 
     def __init__(self, table="", listings=None, copied=None, answers=None):
         self.table, self.listings, self.copied, self.answers = table, listings or {}, copied or {}, answers or {}
         self.commands = []
 
-    def __call__(self, name, args, files=None, seconds=tools.DEFAULT_SECONDS):
+    def __call__(self, name, args, files=None, seconds=tools.DEFAULT_SECONDS, place=None):
         if name not in SLEUTH_KIT:
             return Result(name)
         self.commands.append([name, *args])
@@ -144,9 +154,27 @@ class FakeSleuthKit:
             if at not in self.listings:
                 return Result(name, ran=True, code=1, output="Cannot determine file system type\n")
             return Result(name, ran=True, code=0, output=self.listings[at])
+        raise AssertionError(f"{name} is only run through run_each")
+
+    def each(self, name, args, items, place, seconds=tools.DEFAULT_SECONDS):
+        if name not in SLEUTH_KIT:
+            return Result(name)
+        self.commands.append([name, *args, *items])
+        if name in self.answers:
+            return self.answers[name]
+        at = args[args.index("-o") + 1] if "-o" in args else None
+        paths = {entry.number: entry.path for entry in read_listing(self.listings.get(at, ""))}
         written = self.copied.get(at, {})
-        return Result(name, ran=True, code=0, output=f"Files Recovered: {len(written)}\n",
-                      files={f"out/{path}": data for path, data in written.items()})
+        found = {item: written[item] if item in written else written[paths.get(item)]
+                 for item in items if item in written or paths.get(item) in written}
+        return Result(name, ran=True, code=0, files=found)
+
+
+@contextlib.contextmanager
+def faking(fake):
+    """The fake in place of tools.run and tools.run_each."""
+    with mock.patch.object(tools, "run", fake), mock.patch.object(tools, "run_each", fake.each):
+        yield
 
 
 def check_with(fake, data=FAT, name="evidence/usb.dd", **limits):
@@ -154,13 +182,13 @@ def check_with(fake, data=FAT, name="evidence/usb.dd", **limits):
     the ones under [limits] in flagscan.toml."""
     config = load_config()
     config = {**config, "limits": {**config.get("limits", {}), **limits}}
-    with mock.patch.object(tools, "run", fake):
+    with faking(fake):
         return CHECK.run(Target(name, data), Context(PREFIX, config))
 
 
 def scan_with(fake, *args):
     """Scan through the command line with the fake in place of the real programs."""
-    with mock.patch.object(tools, "run", fake):
+    with faking(fake):
         _, out, _ = run(PREFIX, *args)
     return out
 
@@ -299,7 +327,8 @@ class OnItsOwn(unittest.TestCase):
     def test_every_file_comes_out_and_is_scanned_deleted_ones_first(self):
         fake = FakeSleuthKit(listings={None: FAT_LISTING}, copied={None: FAT_COPIED})
         findings = check_with(fake)
-        self.assertEqual(fake.commands, [["fls", "-z", "UTC", "-r", "-p", "-l", "in.bin"], ["tsk_recover", "-e", "in.bin", "out"]])
+        # one icat run copies every file out: the deleted one first, then the rest in the scanning order (Step 36)
+        self.assertEqual(fake.commands, [["fls", "-z", "UTC", "-r", "-p", "-l", "in.bin"], ["icat", "in.bin", "152", "4", "150", "10"]])
         self.assertEqual(of_kind(findings, Kind.STEP), ["Disk image: 4 files, 1 deleted, 4 scanned; its timeline shown in full"])
         self.assertEqual(of_kind(findings, Kind.NOTE)[0], "FAT12 file system, 4 files in 2 folders")
         self.assertEqual(of_kind(findings, Kind.WARNING), ["deleted, came back: /photos/secret.txt (29 bytes)"])
@@ -333,9 +362,9 @@ class OnItsOwn(unittest.TestCase):
         self.assertIn(f"saved 1 file in {folder / 'photos'}", report["disk_fat.img"])
         self.assertEqual(flags_in(report["secret.txt"]), ["sample{deleted_but_not_gone}"])
 
-    def test_names_windows_refuses_are_matched_and_saved_safely(self):
+    def test_names_windows_refuses_are_saved_safely(self):
         fake = FakeSleuthKit(listings={None: listing(line("notes:old?.txt", 3, deleted=True))},
-                             copied={None: {"notesold.txt": b"abc"}})   # how WSL writes : and ? on drive C
+                             copied={None: {"notes:old?.txt": b"abc"}})
         findings = check_with(fake)
         self.assertEqual(of_kind(findings, Kind.WARNING), ["deleted, came back: /notes:old?.txt (3 bytes)"])
         self.assertEqual([finding.save_as for finding in findings if finding.kind is Kind.SAVED], ["usb_deleted/notes_old_.txt"])
@@ -351,8 +380,9 @@ class Partitions(unittest.TestCase):
     def test_each_partition_is_read_from_where_it_starts(self):
         fake = FakeSleuthKit(DOS_TABLE, {"63": EXT4_LISTING}, {"63": EXT4_COPIED})
         findings = check_with(fake, DISK, "disk.dd")
+        # the shell history and the deleted file first, whatever the limit, then the others (Step 36)
         self.assertEqual(fake.commands, [["mmls", "in.bin"], ["fls", "-o", "63", "-z", "UTC", "-r", "-p", "-l", "in.bin"],
-                                         ["tsk_recover", "-e", "-o", "63", "in.bin", "out"]])
+                                         ["icat", "-o", "63", "in.bin", "16", "19", "17", "13"]])
         self.assertEqual(of_kind(findings, Kind.STEP), ["Disk image: 1 partition, 4 files, 1 deleted, 3 scanned; its timeline shown in full"])
         notes = of_kind(findings, Kind.NOTE)
         self.assertEqual(notes[0], "partition 1 (Linux (0x83), from sector 63, 1 MB): ext4 file system, 4 files in 3 folders")
@@ -377,7 +407,7 @@ class Partitions(unittest.TestCase):
                           "timeline of partition 2 (UTC): 1 file in 1 group of activity, none with more than 20 files, "
                           "so each is shown"])
         self.assertEqual(of_kind(findings, Kind.NEXT), [], "partition 2's timeline is shown; partition 1 has none")
-        self.assertNotIn(["tsk_recover", "-e", "-o", "2048", "in.bin", "out"], fake.commands)
+        self.assertEqual([command[:3] for command in fake.commands if command[0] == "icat"], [["icat", "-o", "6144"]])
 
     def test_when_no_partition_can_be_read(self):
         findings = check_with(FakeSleuthKit(EXTENDED_TABLE), EXTENDED, "disk.dd")
@@ -391,7 +421,7 @@ class Partitions(unittest.TestCase):
                              {"34": {"readme.txt": FOURK_TEXT}})
         findings = check_with(fake, FOURK, "fourk.dd")
         self.assertEqual(fake.commands[1:], [["fls", "-o", "34", "-b", "4096", "-z", "UTC", "-r", "-p", "-l", "in.bin"],
-                                             ["tsk_recover", "-e", "-o", "34", "-b", "4096", "in.bin", "out"]])
+                                             ["icat", "-o", "34", "-b", "4096", "in.bin", number_for("readme.txt")]])
         self.assertIn("partition 1 (FOURK, from sector 34, 360 KB): FAT12 file system, 1 file in 1 folder",
                       of_kind(findings, Kind.NOTE), "the file system is looked for 34 x 4,096 bytes in")
         self.assertEqual(of_kind(findings, Kind.NEXT), ["Make a timeline of partition 1: fls -o 34 -b 4096 -r -m / fourk.dd "
@@ -424,8 +454,11 @@ class WhichFiles(unittest.TestCase):
         findings = check_with(fake, disk_files=3)
         self.assertEqual(of_kind(findings, Kind.DATA), ["inside: /var/old.txt (deleted)", "inside: /home/kim/a.txt",
                                                         "inside: /notes.txt"])
-        self.assertIn("4 more files not scanned (the limit is 3: 'disk_files' under [limits] in flagscan.toml): "
-                      "/usr 2, /bin 1, / 1", of_kind(findings, Kind.NOTE), "$MFT is the file system's own, at the top")
+        self.assertIn("3 more files not scanned (the limit is 3: 'disk_files' under [limits] in flagscan.toml): "
+                      "/usr 2, /bin 1", of_kind(findings, Kind.NOTE), "$MFT is the file system's own: never copied out")
+        icat, = [command for command in fake.commands if command[0] == "icat"]
+        self.assertEqual(icat[2:], [number_for(name) for name in ("var/old.txt", "home/kim/a.txt", "notes.txt", "usr/bin/tool")],
+                         "only the files worth having: the deleted one, then the first 3 in the scanning order (Step 36)")
         self.assertEqual(of_kind(findings, Kind.STEP), ["Disk image: 7 files, 1 deleted, 3 scanned; its timeline shown in full"])
 
     def test_after_six_folders_the_rest_are_counted(self):
@@ -449,11 +482,11 @@ class WhichFiles(unittest.TestCase):
         self.assertEqual(of_kind(findings, Kind.DATA), ["inside: /c.txt"])
         self.assertIn("2 empty files, nothing to scan: /a.txt, /b.txt", of_kind(findings, Kind.NOTE))
 
-    def test_a_file_tsk_recover_left_out_is_named(self):
+    def test_a_file_icat_cannot_copy_is_named(self):
         fake = FakeSleuthKit(listings={None: listing(line("$MFT", number="0-128-1"), line("notes.txt", number="64-128-2"),
                                                      line("notes.txt:secret", number="64-128-4"))},
                              copied={None: {"notes.txt": b"12345"}})
-        self.assertIn("1 file not copied out by tsk_recover, so not scanned: /notes.txt:secret",
+        self.assertIn("1 file not copied out by icat, so not scanned: /notes.txt:secret",
                       of_kind(check_with(fake), Kind.NOTE), "an NTFS stream, say; $MFT is the file system's own")
 
     def test_a_deleted_name_whose_record_now_belongs_to_another_file_gets_no_copy(self):
@@ -465,15 +498,42 @@ class WhichFiles(unittest.TestCase):
         self.assertEqual(of_kind(findings, Kind.WARNING), [], "not 'came back': those bytes are new.txt's")
         self.assertEqual(of_kind(findings, Kind.DATA), ["inside: /new.txt"])
 
-    def test_a_deleted_file_with_the_same_name_as_another_is_left_to_icat(self):
+    def test_a_deleted_file_with_the_same_name_as_another_comes_back_too(self):
+        # icat copies by number, so both come back (Step 36; tsk_recover wrote one file per name)
         fake = FakeSleuthKit(DOS_TABLE, {"63": listing(line("flag.txt", 6, number="30"),
                                                        line("flag.txt", 30, deleted=True, number="31"))},
-                             {"63": {"flag.txt": b"decoy\n"}})
+                             {"63": {"30": b"decoy\n", "31": b"sample{the_one_deleted}\n"}})
         findings = check_with(fake, DISK, "disk.dd")
-        self.assertIn("deleted, not copied out: /flag.txt (partition 1, a file of the same name was copied instead; "
-                      "icat -o 63 disk.dd 31 copies this one)", of_kind(findings, Kind.NOTE))
-        self.assertEqual([finding.data.data for finding in findings if finding.kind is Kind.DATA], [b"decoy\n"])
-        self.assertEqual(of_kind(findings, Kind.SAVED), [])
+        self.assertEqual(of_kind(findings, Kind.WARNING), ["deleted, came back: /flag.txt (partition 1, 24 bytes)"])
+        self.assertEqual([finding.data.data for finding in findings if finding.kind is Kind.DATA],
+                         [b"sample{the_one_deleted}\n", b"decoy\n"])
+        self.assertEqual([finding.save_as for finding in findings if finding.kind is Kind.SAVED],
+                         ["disk_deleted/partition1/flag.txt"])
+
+    def test_deleted_files_with_the_same_name_are_saved_apart(self):
+        fake = FakeSleuthKit(listings={None: listing(line("flag.txt", 3, deleted=True, number="31"),
+                                                     line("flag.txt", 3, deleted=True, number="32"),
+                                                     line("README", 3, deleted=True, number="33"),
+                                                     line("README", 3, deleted=True, number="34"))},
+                             copied={None: {"31": b"one", "32": b"two", "33": b"aaa", "34": b"bbb"}})
+        saved = [finding.save_as for finding in check_with(fake) if finding.kind is Kind.SAVED]
+        self.assertEqual(saved, ["usb_deleted/flag_31.txt", "usb_deleted/flag_32.txt", "usb_deleted/README_33",
+                                 "usb_deleted/README_34"], "each with its record's number")
+
+    def test_a_deleted_file_over_the_size_limit_gets_the_command_that_copies_it(self):
+        fake = FakeSleuthKit(DOS_TABLE, {"63": listing(line("big.bin", 1536 * 1024, deleted=True, number="40"))},
+                             {"63": {"big.bin": bytes(1536 * 1024)}})
+        findings = check_with(fake, DISK, "disk.dd", unpack_mb=1)
+        self.assertIn("deleted, not copied out: /big.bin (partition 1, 1.5 MB, over the 1 MB limit: icat -o 63 disk.dd 40 "
+                      "copies it)", of_kind(findings, Kind.NOTE))
+        self.assertEqual([command for command in fake.commands if command[0] == "icat"], [], "nothing else to copy")
+
+    def test_shell_histories_and_logs_are_copied_whatever_the_limit(self):
+        names = ["a.txt", "b.txt", "root/.bash_history", "var/log/auth.log"]
+        fake = FakeSleuthKit(listings={None: listing(*map(line, names))}, copied={None: {name: b"12345" for name in names}})
+        check_with(fake, disk_files=0)
+        icat, = [command for command in fake.commands if command[0] == "icat"]
+        self.assertEqual(icat[2:], [number_for("root/.bash_history"), number_for("var/log/auth.log")])
 
 
 class CannotRun(unittest.TestCase):
@@ -516,15 +576,16 @@ class CannotRun(unittest.TestCase):
                          [(Kind.STEP, "Disk image: stopped after 120 seconds (see below)"),
                           (Kind.WARNING, tools.stopped("fls", "disk_image", 120).message)])
 
-    def test_tsk_recover_stopped_the_listing_still_counts(self):
-        fake = FakeSleuthKit(listings={None: FAT_LISTING},
-                             answers={"tsk_recover": Result("tsk_recover", ran=True, timed_out=True, where="WSL")})
+    def test_icat_stopped_the_listing_and_the_files_copied_before_still_count(self):
+        stopped = Result("icat", ran=True, timed_out=True, where="WSL", files={"4": FAT_COPIED["notes.txt"]})
+        fake = FakeSleuthKit(listings={None: FAT_LISTING}, answers={"icat": stopped})
         findings = check_with(fake)
-        self.assertEqual(of_kind(findings, Kind.STEP), ["Disk image: 4 files, 1 deleted, 0 scanned; its timeline shown in full"])
-        self.assertEqual(of_kind(findings, Kind.WARNING), [tools.stopped("tsk_recover", "disk_image", 120).message])
-        self.assertIn("deleted, not copied out: /photos/secret.txt (tsk_recover was stopped)", of_kind(findings, Kind.NOTE))
-        self.assertEqual([note for note in of_kind(findings, Kind.NOTE) if "by tsk_recover" in note], [],
+        self.assertEqual(of_kind(findings, Kind.STEP), ["Disk image: 4 files, 1 deleted, 1 scanned; its timeline shown in full"])
+        self.assertEqual(of_kind(findings, Kind.WARNING), [tools.stopped("icat", "disk_image", 120).message])
+        self.assertIn("deleted, not copied out: /photos/secret.txt (icat was stopped)", of_kind(findings, Kind.NOTE))
+        self.assertEqual([note for note in of_kind(findings, Kind.NOTE) if "by icat" in note], [],
                          "the warning already says why the other files weren't copied out")
+        self.assertEqual(of_kind(findings, Kind.DATA), ["inside: /notes.txt"])
         self.assertEqual(of_kind(findings, Kind.FLAG), ["sample{in_a_long_name}"])
 
     def test_cannot_be_started(self):
@@ -554,14 +615,17 @@ class WhereItRuns(unittest.TestCase):
         scan_with(fake, sample("whole.png"), sample("plain_flag.txt"))
         self.assertEqual(fake.commands, [])
 
-    def test_in_both_profiles_right_after_the_archives(self):
+    def test_in_both_profiles_right_before_hidden_files(self):
+        # hidden files and binwalk leave alone the files this check scans, so it runs first (Step 36)
         sequences = load_config()["sequence"]["default"]
         for profile in ("quick", "full"):
-            self.assertEqual(sequences[profile].index("disk_image"), sequences[profile].index("archives") + 1)
+            order = sequences[profile]
+            self.assertEqual(order.index("disk_image") + 1, order.index("hidden_files"))
+            self.assertLess(order.index("disk_image"), order.index("binwalk"))
 
     def test_listed_with_what_it_needs(self):
         _, out, _ = run("--list")
-        self.assertRegex(out, r"disk_image +fast +disk +Partitions and files in a disk image.*\(needs mmls, fls, tsk_recover\)")
+        self.assertRegex(out, r"disk_image +fast +disk +Partitions and files in a disk image.*\(needs mmls, fls, icat\)")
 
 
 @unittest.skipUnless(INSTALLED["sleuthkit"], "needs Sleuth Kit installed (here or in WSL)")
@@ -582,6 +646,32 @@ class RealSleuthKit(unittest.TestCase):
         self.assertIn("found in: the name /sample{in_a_long_name}.txt, via plain sight", disk)
         self.assertEqual(flags_in(report["secret.txt"]), ["sample{deleted_but_not_gone}"])
         self.assertIn(f"found inside: {sample('disk_fat.img')}, deleted", report["secret.txt"])
+
+    def test_each_file_on_a_disk_is_scanned_once(self):   # Step 36's done-when, on a small disk
+        _, out, _ = run(PREFIX, sample("disk_carving.img"))
+        shutil.rmtree(sample("disk_carving_deleted"), ignore_errors=True)
+        report = blocks(out)
+        disk = report["disk_carving.img"]
+        self.assertIn("Hidden files: 2 files inside, 3 skipped (see below)", disk)
+        self.assertIn("3 files inside are files the disk image check scans itself, so they aren't cut out again: "
+                      "/photos/cat.png (offset 0x1c00), /photos/old.png (offset 0x2000), /docs/notes.zip (offset 0x2800)", disk)
+        self.assertEqual(sorted(report), ["cat.png", "disk_carving.img", "disk_carving_0x20000.png", "disk_carving_0x30000.zip",
+                                          "flag.txt", "notes.zip", "old.png", "todo.txt"],
+                         "each file on the disk once; only what is in free space is cut out")
+        for name, data in (("disk_carving_0x20000.png", make_samples.CARVING_PNG),
+                           ("disk_carving_0x30000.zip", make_samples.CARVING_ZIP)):
+            self.assertTrue(report[name].startswith(f"[{name}] {len(data):,} bytes"), "cut where it ends")
+        self.assertEqual(flags_in(report["flag.txt"]), ["sample{a_zip_in_free_space}"], "the zip could be opened")
+
+    @unittest.skipUnless(INSTALLED["binwalk"], "needs binwalk installed (here or in WSL)")
+    def test_binwalk_leaves_the_files_on_a_disk_alone_too(self):
+        _, out, _ = run(PREFIX, sample("disk_carving.img"))
+        shutil.rmtree(sample("disk_carving_deleted"), ignore_errors=True)
+        disk = blocks(out)["disk_carving.img"]
+        self.assertRegex(disk, r"Binwalk: nothing new in its \d+ finds, 6 skipped \(see below\)")
+        self.assertIn("binwalk: 6 finds are in files the disk image check scans itself, so they aren't cut out again: "
+                      "/photos/cat.png (2 finds, the first at 0x1c00), /photos/old.png (2 finds, the first at 0x2000), "
+                      "/docs/notes.zip (2 finds, the first at 0x2800)", disk)
 
     def test_a_gpt_disk(self):
         _, out, _ = run(PREFIX, sample("disk_gpt.img"))

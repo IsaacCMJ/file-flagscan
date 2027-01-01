@@ -21,10 +21,10 @@ except ImportError:
 
 INSTALLED = {"Pillow": HAS_PILLOW, **{name: tools.locate_all().get(name) is not None
                                     for name in ("steghide", "exiftool", "binwalk", "pngcheck", "zsteg")},
-             "sleuthkit": all(tools.locate_all().get(name) for name in ("mmls", "fls", "tsk_recover")),
+             "sleuthkit": all(tools.locate_all().get(name) for name in ("mmls", "fls", "icat")),
              "tshark": tools.locate_all().get("tshark") is not None}
 # the tools whose answers the tests remember: each gives the same answer for the same file every time
-REMEMBERED = ("steghide", "exiftool", "binwalk", "mmls", "fls", "tsk_recover", "pngcheck", "zsteg", "tshark")
+REMEMBERED = ("steghide", "exiftool", "binwalk", "mmls", "fls", "icat", "pngcheck", "zsteg", "tshark")
 
 
 def _remembering(run):
@@ -32,17 +32,19 @@ def _remembering(run):
     before with the same arguments and the same file contents gives its answer again without starting the program. The
     suite scans the same samples many times (295 steghide runs, only 43 of them different), and
     from Windows each start costs a third of a second (exiftool) to a second and a half (binwalk).
-    Every different run still reaches the real program once."""
+    Every different run still reaches the real program once. A run in a shared place (Step 36) is
+    known by the place's files; a remembered answer never makes the place's folder."""
     answers = {}
 
-    def remembered(name, args, files=None, seconds=tools.DEFAULT_SECONDS):
+    def remembered(name, args, files=None, seconds=tools.DEFAULT_SECONDS, place=None):
         if name not in REMEMBERED:
-            return run(name, args, files, seconds)
-        key = (tools.locate_all().get(name), tuple(args),   # where it is: a test may make it look missing
-               tuple(sorted((file_name, hashlib.sha1(data).digest()) for file_name, data in (files or {}).items())))
+            return run(name, args, files, seconds, place=place)
+        given = place.fingerprint if place is not None else \
+            tuple(sorted((file_name, hashlib.sha1(data).digest()) for file_name, data in (files or {}).items()))
+        key = (tools.locate_all().get(name), tuple(args), given)   # where it is: a test may make it look missing
         if key in answers:
             return answers[key]
-        result = run(name, args, files, seconds)
+        result = run(name, args, files, seconds, place=place)
         if result.ran and not result.timed_out and result.code is not None:   # never remember a hiccup
             answers[key] = result
         return result
@@ -50,7 +52,26 @@ def _remembering(run):
     return remembered
 
 
+def _remembering_each(run_each):
+    """The same for tools.run_each (icat on a disk image's files, Step 36)."""
+    answers = {}
+
+    def remembered(name, args, items, place, seconds=tools.DEFAULT_SECONDS):
+        if name not in REMEMBERED:
+            return run_each(name, args, items, place, seconds)
+        key = (tools.locate_all().get(name), tuple(args), tuple(items), place.fingerprint)
+        if key in answers:
+            return answers[key]
+        result = run_each(name, args, items, place, seconds)
+        if result.ran and not result.timed_out and result.code is not None:
+            answers[key] = result
+        return result
+
+    return remembered
+
+
 tools.run = _remembering(tools.run)   # for every test; a test that stands in a fake replaces it for a while
+tools.run_each = _remembering_each(tools.run_each)
 
 
 def usable(samples):

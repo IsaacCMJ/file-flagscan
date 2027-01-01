@@ -5,7 +5,17 @@ a JPEG with FF D9), and viewers stop reading there, so anything stuck on afterwa
 when the file is opened. And every format starts with a signature, so finding one in the middle
 of a file means another file probably starts there. Whatever is found is handed back as new
 data, and the engine scans it as its own block.
+
+A piece cut out at a signature stops where that file really ends, for the formats that say where
+(a PNG after IEND, a JPEG after FF D9, a zip after its end record), in every kind of file (Step
+36). Before, each piece ran to the end of the file it was cut from: three pictures on a 360 KB
+disk made three pieces of about 360 KB, each scanned in full. Other pieces still run to the end.
+
+On a disk image, the disk image check (which runs first) scans each file on the disk itself. A
+signature inside one of those files isn't cut out again: one note names them (Step 36). See
+DiskFiles below for how a file is found in the image.
 """
+import bisect
 import os
 import re
 import struct
@@ -81,6 +91,99 @@ def zip_end(data):
 
 
 END_FINDERS = {"png": png_end, "jpg": jpeg_end, "pdf": pdf_end, "zip": zip_end}
+
+
+def zip_piece_end(data):
+    """Where a zip that starts the data ends, when more follows it (Step 36): after the first end
+    record that says the zip's own list of members ends right before it. zip_end takes the last end
+    record in the data, which in a piece of a disk can belong to a later zip."""
+    record = data.find(b"PK\x05\x06")
+    while record != -1:
+        if record + 22 <= len(data):
+            size, start, comment = struct.unpack("<IIH", data[record + 12:record + 22])
+            if start + size == record and record + 22 + comment <= len(data):
+                return record + 22 + comment
+        record = data.find(b"PK\x05\x06", record + 1)
+    return None
+
+
+# How a piece cut out at a signature finds its end (Step 36). Not PDFs: an edited PDF has an %%EOF
+# per save, and a piece cut at the first one would lose the later saves.
+PIECE_ENDS = {"png": png_end, "jpg": jpeg_end, "zip": zip_piece_end}
+WINDOWS = (1 << 20, 1 << 24, 1 << 28)   # how much is looked through for an end, a step at a time
+
+
+def piece(data, offset, kind):
+    """The piece of `data` from `offset` to where the file of this kind that starts there really
+    ends; to the end of the data when that can't be found, or for a kind not in PIECE_ENDS. The end
+    is looked for in the first megabyte, then in more, so a small picture near the start of a big
+    disk doesn't mean copying the whole rest of the disk."""
+    finder = PIECE_ENDS.get(kind)
+    if finder:
+        for window in WINDOWS + (len(data),):
+            end = finder(data[offset:offset + window])
+            if end:
+                return data[offset:offset + end]
+            if offset + window >= len(data):
+                break
+    return data[offset:]
+
+
+class DiskFiles:
+    """Where the files the disk image check scans sit in the image itself (Step 36), so the checks
+    that cut pieces out (this one and binwalk) can leave them alone: each is scanned already.
+
+    A file on a disk starts at a multiple of 512 bytes (a sector). At each sector of the image, its
+    first 32 bytes are looked up among the files' first 32, and a file found that way counts only
+    when the whole file matches, byte for byte. A file kept in several fragments, or inside the file
+    system's own records (a small NTFS file), isn't found, so what is in it is cut out as before: the
+    worst case is the old behaviour, never a missed file. A file whose first 32 bytes are all the
+    same (zeros) isn't looked for: those bytes are everywhere on a disk."""
+
+    KEY = 32
+
+    def __init__(self, image, files):
+        firsts = {}
+        for name, data in files:
+            if len(data) >= self.KEY and data[:self.KEY].count(data[0]) != self.KEY:
+                firsts.setdefault(data[:self.KEY], []).append((name, data))
+        view, spans = memoryview(image), []
+        for start in range(0, len(image) - self.KEY + 1, 512) if firsts else ():
+            for name, data in firsts.get(image[start:start + self.KEY], ()):
+                if view[start:start + len(data)] == data:
+                    spans.append((start, start + len(data), name))
+        self.spans = sorted(spans)
+        self._starts = [start for start, _, _ in self.spans]
+
+    def holding(self, offset):
+        """(start, end, name) of a file that holds `offset`, or None."""
+        for index in range(bisect.bisect_right(self._starts, offset) - 1, -1, -1):   # the nearest first:
+            start, end, name = self.spans[index]   # a tar on the disk can hold another of the files
+            if offset < end:
+                return start, end, name
+        return None
+
+
+def disk_files(target, context):
+    """A DiskFiles for the files the disk image check handed over from this same file, or None when
+    it handed over none (it hasn't run, or this isn't a disk image)."""
+    files = [(finding.data.name, finding.data.data) for owner, finding in context.found
+             if owner is target and finding.check == "disk_image" and finding.kind is Kind.DATA and finding.data]
+    return DiskFiles(target.data, files) if files else None
+
+
+def skipped_names(skipped, unit, at):
+    """The files in a note about skipped pieces (Step 36), from [(offset, (start, end, name))]:
+    "/photos/cat.png (offset 0x2000)", or "/docs/notes.zip (2 signatures, the first at offset
+    0x2c00)" for a file holding several; up to 10 files, then "and N more"."""
+    groups = {}
+    for offset, (_, _, name) in skipped:
+        groups.setdefault(name, []).append(offset)
+    first = "the first " + ("" if at == "at" else "at ")   # "offset 0x2c00" or binwalk's "at 0x2c00"
+    shown = [f"{name} ({at} 0x{offsets[0]:x})" if len(offsets) == 1
+             else f"{name} ({len(offsets)} {unit}s, {first}{at} 0x{offsets[0]:x})"
+             for name, offsets in list(groups.items())[:10]]
+    return ", ".join(shown) + (f" and {len(groups) - 10:,} more" if len(groups) > 10 else "")
 
 
 def _app_segments(data):
@@ -166,7 +269,7 @@ def _child(parent, new_name, data, where):
 def hidden_files(target, context):
     type_key, description = identify(target.data)
     stem = os.path.basename(target.name).rsplit(".", 1)[0]
-    findings, thumbs, thumb_kinds, mpf = [], [], [], []
+    findings, thumbs, thumb_kinds, mpf, skipped = [], [], [], [], []
 
     after_end_at = None
     finder = END_FINDERS.get(type_key)
@@ -231,6 +334,18 @@ def hidden_files(target, context):
                                     where=f"offset 0x{offset:x}"))
             findings.append(Finding(Kind.DATA, f"the thumbnail: {new_name}", check="hidden_files", save_as=new_name,
                                     data=_child(target, new_name, thumbnail, kind)))
+        disk = disk_files(target, context) if hits else None
+        if disk:   # signatures in files the disk image check scans itself aren't cut out again (Step 36)
+            held = [(match, disk.holding(match.start())) for match in hits]
+            skipped = [(match.start(), span) for match, span in held if span]
+            hits = [match for match, span in held if not span]
+        if skipped:
+            whole = len({span for _, span in skipped}) == len(skipped) and all(offset == span[0] for offset, span in skipped)
+            are = ("is" if len(skipped) == 1 else "are") + ("" if whole else " in")
+            files = "a file" if len(skipped) == 1 else "files"
+            findings.append(Finding(Kind.NOTE, f"{_plural(len(skipped), 'file')} inside {are} {files} the disk image check "
+                                    f"scans itself, so {'it isn' if len(skipped) == 1 else 'they aren'}'t cut out again: "
+                                    f"{skipped_names(skipped, 'signature', 'offset')}", check="hidden_files"))
         most = context.config.get("limits", {}).get("hidden", DEFAULT_MAX_HIDDEN)
         for match in hits[:most]:
             _, extension, inner_description = INSIDE_SIGNATURES[match.lastindex - 1]
@@ -239,7 +354,8 @@ def hidden_files(target, context):
             findings.append(Finding(Kind.WARNING, f"{inner_description} found inside", check="hidden_files",
                                     where=f"offset 0x{offset:x}"))
             findings.append(Finding(Kind.DATA, f"the file inside: {new_name}", check="hidden_files",
-                                    data=_child(target, new_name, target.data[offset:], f"offset 0x{offset:x}")))
+                                    data=_child(target, new_name, piece(target.data, offset, extension),
+                                                f"offset 0x{offset:x}")))
         if len(hits) > most:
             findings.append(Finding(Kind.NOTE, f"{len(hits) - most} more signatures inside were not followed "
                                     f"(the limit is {most}: 'hidden' under [limits] in flagscan.toml)", check="hidden_files"))
@@ -256,6 +372,10 @@ def hidden_files(target, context):
                 ([f"{len(thumbs)} {thumb_word}{'s' if len(thumbs) != 1 else ''}"] if thumbs else []) + \
                 ([f"{len(mpf)} MPF picture{'s' if len(mpf) != 1 else ''}"] if mpf else []) + \
                 (["extra data after the end"] if after_end_at is not None else [])
-        findings.insert(0, step("hidden_files", " and ".join(parts) + " (see below)" if parts
-                                else "nothing followed (see below)"))
+        said = ", ".join(filter(None, [" and ".join(parts), f"{len(skipped)} skipped" if skipped else ""]))
+        findings.insert(0, step("hidden_files", said + " (see below)" if said else "nothing followed (see below)"))
     return findings
+
+
+def _plural(count, word):
+    return f"{count:,} {word}{'s' if count != 1 else ''}"

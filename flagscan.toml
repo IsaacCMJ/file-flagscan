@@ -11,7 +11,8 @@
 # pixel_directions makes the wider pixel scan's readings in 7 more directions: 7 times the work, so full only.
 # exiftool and binwalk are outside programs (Step 27): they run on every file, which costs about
 # 2 seconds a file from Windows. Take them out of a list to scan faster without them.
-# disk_image runs only on disk images and file systems; it needs Sleuth Kit (Step 28).
+# disk_image runs only on disk images and file systems; it needs Sleuth Kit (Step 28). It comes before
+# hidden_files and binwalk, which leave alone the files on the disk it scans itself (Step 36).
 # network_capture runs only on network captures; it needs tshark (Step 29): about 15 seconds a
 # capture from Windows.
 # pngcheck runs on every PNG, about half a second each from Windows (Step 27b).
@@ -20,8 +21,8 @@
 # only those, zsteg in a quick scan too (Step 34b).
 # dumps rebuilds a file written out as text (xxd, base64...) and scans it (Step 32): about 2 seconds
 # for a 20 MB word list, which holds none.
-quick = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "bit_planes", "flag_search", "strings", "decode", "dumps", "xor_file", "hidden_files", "archives", "disk_image", "network_capture", "exiftool", "binwalk", "pngcheck", "passphrase_clues", "steghide"]
-full = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "pixel_directions", "bit_planes", "flag_search", "strings", "decode", "dumps", "xor_file", "hidden_files", "archives", "disk_image", "network_capture", "exiftool", "binwalk", "pngcheck", "zsteg", "passphrase_clues", "steghide"]
+quick = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "bit_planes", "flag_search", "strings", "decode", "dumps", "xor_file", "disk_image", "hidden_files", "archives", "network_capture", "exiftool", "binwalk", "pngcheck", "passphrase_clues", "steghide"]
+full = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "pixel_directions", "bit_planes", "flag_search", "strings", "decode", "dumps", "xor_file", "disk_image", "hidden_files", "archives", "network_capture", "exiftool", "binwalk", "pngcheck", "zsteg", "passphrase_clues", "steghide"]
 
 # What stops a scan from running forever.
 [limits]

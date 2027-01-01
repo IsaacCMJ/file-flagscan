@@ -20,7 +20,7 @@ Here it is on one of the sample files (`python make_samples.py` makes them), `py
 
 ```text
 flag prefix: sample  (flags look like sample{...})
-tools: steghide, zsteg, pngcheck, exiftool, binwalk, mmls, fls, tsk_recover, tshark (WSL); missing: stegseek, node  (see --tools)
+tools: steghide, zsteg, pngcheck, exiftool, binwalk, mmls, fls, icat, tshark (WSL); missing: stegseek, node  (see --tools)
 
 [samples/base64.txt] 33 bytes
   File type: text
@@ -109,7 +109,8 @@ installs it. A check that crashes shows `crashed (see below)` with the error, an
 - **Wrong extension**: a name that says one type while the content is another.
 - **Broken header**: a PNG or JPEG whose first bytes were overwritten is repaired, saved and scanned.
 - **Hidden files**: files inside other files, and data added after a file's official end, carved out and
-  scanned. A photo's own thumbnail is saved apart, because an edited photo can keep its old thumbnail.
+  scanned. A carved PNG, JPEG or zip stops where it really ends. A photo's own thumbnail is saved apart,
+  because an edited photo can keep its old thumbnail.
 - **Archives**: zip, gzip, bzip2, xz and tar, opened in memory, archives inside archives too. A
   password-protected zip is reported, never guessed at.
 - **binwalk**, for the kinds of hidden file flagscan doesn't know itself (file systems and more).
@@ -144,7 +145,10 @@ installs it. A check that crashes shows `crashed (see below)` with the error, an
   3. files outside the system's own folders;
   4. the rest.
 
-  A timeline of the disk's activity is shown and saved.
+  Only the files that are needed are copied out, with one `icat` run per partition, from one copy of the
+  image (inside WSL when Sleuth Kit is there). Hidden files and binwalk don't carve the scanned files out a
+  second time, so each is scanned once; the rest of the disk, free space included, is still carved. A
+  timeline of the disk's activity is shown and saved.
 - **Network captures** (tshark): up to 50 conversations, and up to 50 files sent over HTTP, FTP, TFTP, SMB
   and email, each one scanned. Encrypted conversations (TLS, SSH) are listed, not followed.
 
@@ -311,7 +315,7 @@ python -m pip install pillow
 | pngcheck | PNG | `sudo apt install pngcheck` |
 | exiftool | every file | `sudo apt install libimage-exiftool-perl` |
 | binwalk | every file | `sudo apt install binwalk` |
-| Sleuth Kit (mmls, fls, tsk_recover) | disk images | `sudo apt install sleuthkit` |
+| Sleuth Kit (mmls, fls, icat) | disk images | `sudo apt install sleuthkit` |
 | tshark | network captures | `sudo apt install tshark` |
 
 From Windows the tools cost time. Measured from Windows:

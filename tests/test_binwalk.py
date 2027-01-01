@@ -227,6 +227,12 @@ class NewFinds(unittest.TestCase):
         self.assertEqual(len(notes(findings)), 2)
         self.assertEqual(len(cut_out(findings)), 1)
 
+    def test_a_png_piece_stops_where_the_png_ends(self):
+        # Step 36: a PNG, JPEG or zip piece stops at its real end; other pieces still run to the end of the file
+        data = make_samples.unreadable(100) + PNG + make_samples.unreadable(500)
+        [piece] = cut_out(check_with(table((100, "PNG image, 16 x 16, 8-bit/color RGB, non-interlaced")), data))
+        self.assertEqual(piece.data, PNG)
+
     def test_at_most_the_limit_are_followed(self):
         data = make_samples.noise(4000)
         rows = [(100 + 10 * number, f"LZMA compressed data, number {number}") for number in range(25)]
@@ -235,6 +241,35 @@ class NewFinds(unittest.TestCase):
         self.assertEqual(len([note for note in notes(findings) if note.startswith("binwalk: ")]), 20)
         self.assertEqual(notes(findings)[-1], "5 more binwalk finds were not shown or followed (the limit is 20: "
                                               "'hidden' under [limits] in flagscan.toml)")
+
+
+class FilesOnADisk(unittest.TestCase):
+    """On a disk image, finds in the files the disk image check scans itself aren't cut out again (Step 36)."""
+
+    def test_finds_in_a_file_on_the_disk_are_named_not_cut_out(self):
+        image = bytearray(64 * 512)
+        image[0x2000:0x2000 + len(PNG)] = PNG
+        image[0x4000:0x4000 + len(BZIP2)] = BZIP2   # in free space
+        scanned = Finding(Kind.DATA, "inside: /photos/cat.png", check="disk_image", data=Target("/photos/cat.png", PNG))
+        findings = check_with(table((0x2000, "PNG image, 16 x 16, 8-bit/color RGB, non-interlaced"),
+                                    (0x2029, "Zlib compressed data, default compression"),
+                                    (0x4000, "bzip2 compressed data, block size = 900k")),
+                              bytes(image), "disk.img", found=[scanned])
+        self.assertEqual(the_step(findings), "Binwalk: 1 find hidden files didn't make, 2 skipped (see below)")
+        self.assertEqual(notes(findings), ["binwalk: 2 finds are in files the disk image check scans itself, so they "
+                                           "aren't cut out again: /photos/cat.png (2 finds, the first at 0x2000)",
+                                           "binwalk: bzip2 compressed data, block size = 900k (at 0x4000)"])
+        self.assertEqual([piece.name for piece in cut_out(findings)], ["disk_binwalk_0x4000.bz2"])
+
+    def test_nothing_new_but_some_skipped(self):
+        image = bytearray(64 * 512)
+        image[0x2000:0x2000 + len(PNG)] = PNG
+        scanned = Finding(Kind.DATA, "inside: /photos/cat.png", check="disk_image", data=Target("/photos/cat.png", PNG))
+        findings = check_with(table((0x2000, "PNG image, 16 x 16, 8-bit/color RGB, non-interlaced")), bytes(image),
+                              "disk.img", found=[scanned])
+        self.assertEqual(the_step(findings), "Binwalk: nothing new in its only find, 1 skipped (see below)")
+        self.assertEqual(notes(findings), ["binwalk: 1 find is in a file the disk image check scans itself, so it isn't "
+                                           "cut out again: /photos/cat.png (at 0x2000)"])
 
 
 class HowItRuns(unittest.TestCase):

@@ -18,18 +18,27 @@ themselves may still be on the disk, where the whole-image checks (flag search, 
 
 What the check does
 -------------------
-Sleuth Kit reads the layers, each program through the tool adapter:
+Sleuth Kit reads the layers, each program through the tool adapter, all from one copy of the image
+(a tools.Place: inside WSL when Sleuth Kit is there, where it reads 30 times faster than from a
+Windows folder; Step 36):
   * mmls lists the partitions, when the image starts with a partition table;
-  * fls lists every file of each file system, with its size, and a * for a deleted one;
-  * tsk_recover copies every file out, deleted ones too when the disk still says where their bytes are.
+  * fls lists every file of each file system, with its size, its record's number, and a * for a
+    deleted one;
+  * icat copies a file out by its number, deleted ones too when the disk still says where their
+    bytes are. Only the files worth having are copied, in one icat run per file system (Step 36):
+    every deleted file, every shell history and system log, and the first 'disk_files' others in
+    the order below. Copying every file (tsk_recover, up to Step 36) took over two minutes on a
+    210 MB Linux disk of 8,098 files, and was stopped before a single one was scanned.
 Each file that came out goes back to the engine as new data, so it gets its own block and every
 check, like a file from a zip. A big image can hold thousands of files, so at most 'disk_files'
 (100) are scanned: deleted files first, then shell histories and system logs, then files outside
 the system's own folders (/bin, /lib, /usr, Windows, Program Files), then the rest. A file over
-'unpack_mb' (50 MB) is listed, not scanned. Deleted files that came back are also saved beside the
-image, in <image>_deleted, keeping their folders. Every name in the listing, folders and deleted
-files included, goes through the flag search: a FAT long name or an NTFS name is stored as UTF-16,
-where the search of the raw bytes can't see it.
+'unpack_mb' (50 MB) is listed, not copied or scanned; a deleted one is listed with the icat command
+that copies it. Deleted files that came back are also saved beside the image, in <image>_deleted,
+keeping their folders. Every name in the listing, folders and deleted files included, goes through
+the flag search: a FAT long name or an NTFS name is stored as UTF-16, where the search of the raw
+bytes can't see it. The files scanned here are left out by hidden files and binwalk, which run
+after this check, so each is scanned once (Step 36).
 
 Without the manual work (Step 28b)
 ----------------------------------
@@ -63,7 +72,6 @@ from .flag_search import flag_pattern
 
 DEFAULT_DISK_FILES = 100
 IMAGE = "in.bin"
-OUT = "out"
 # a partition in mmls's table: "002:  000:000   0000002048   0000016383   0000014336   Linux (0x83)".
 # "Meta" rows (the table itself) and "-------" rows (unused space) have no number and are left out.
 PARTITION = re.compile(r"^\d+:\s+(\d+(?::\d+)*)\s+(\d+)\s+(\d+)\s+(\d+)\s*(.*?)\s*$", re.MULTILINE)
@@ -77,8 +85,6 @@ ORPHANS = "$OrphanFiles/"   # Sleuth Kit's made-up folder for deleted files whos
 UNSAFE = re.compile(r'[\x00-\x1f\x7f<>:"|?*\\]')   # characters Windows refuses in a file or folder name
 # names Windows keeps for devices: a file called nul.txt would be written to nowhere
 DEVICE = re.compile(r"(con|prn|aux|nul|com\d|lpt\d)(\..*)?", re.IGNORECASE)
-# WSL's names for those characters when a Linux program writes them onto a Windows drive
-FROM_WSL = {0xF000 + ord(char): char for char in '\\:*?"<>|'}
 # The advice the file_type check gives for disk images, which this check carries out (see
 # ALREADY_DONE_BY in advisor.py). Given here too, as this check's own, for when Sleuth Kit is missing;
 # a disk with a partition table needs mmls first, then each partition's start (-o) for fls and icat.
@@ -97,9 +103,10 @@ class Entry:
     reused: bool       # a deleted name whose record now belongs to another file ("(realloc)")
     size: int
     number: str = ""   # its record's number, which icat takes ("20", "64-128-2" on NTFS)
-    data: bytes | None = None   # what tsk_recover copied out, if anything
+    data: bytes | None = None   # what icat copied out, if anything
     partition: int = 0          # which partition it is in (1, 2...); 0 for an image without a table
     why: str = ""      # why it wasn't copied out, when its contents may still be there
+    tried: bool = False   # whether icat was asked for it (Step 36: only the files worth having are)
     # modified, accessed, changed and created, in seconds since 1970 (UTC); None where the file
     # system keeps no such time (FAT has no changed time)
     times: tuple = (None, None, None, None)
@@ -214,50 +221,75 @@ def _own_advice(target, has_table):
     return [Finding(Kind.NEXT, line.format(of="", offset=offset, file=target.name), check="disk_image") for line in lines]
 
 
-def _read_part(part, unit, files, seconds):
-    """(entries, findings) for one file system: its listing, then the files copied out. The entries
-    are None when nothing could be listed; the findings then say why (a step line first when the tool
-    itself is missing, stuck or broken)."""
-    args = _offset_args(part, unit)
+def _list_part(part, unit, place, seconds):
+    """(entries, findings) for one file system's listing. The entries are None when nothing could be
+    listed; the findings then say why (a step line first when the tool itself is missing, stuck or
+    broken)."""
     # -z UTC: the times in UTC, not in the time zone of the machine fls runs on (Step 28b)
-    listing = tools.run("fls", [*args, "-z", "UTC", "-r", "-p", "-l", IMAGE], files, seconds)
+    listing = tools.run("fls", [*_offset_args(part, unit), "-z", "UTC", "-r", "-p", "-l", IMAGE], seconds=seconds,
+                        place=place)
     trouble = _trouble(listing, seconds)
     if trouble:
         return None, trouble
     entries = read_listing(listing.output)
     if not entries:
         return None, [Finding(Kind.NOTE, _unreadable(part, unit, _said(listing)), check="disk_image")]
+    for entry in entries:
+        entry.partition = part.number
+    return entries, []
+
+
+def _own(entry):
+    """Whether it is one of the file system's own files at the top ($MFT and the like on NTFS): never
+    copied out or listed (tsk_recover left them out too, up to Step 36)."""
+    return entry.path.startswith("$") and "/" not in entry.path
+
+
+def _worth_copying(entries, cap, most):
+    """The files to copy out (Step 36): every deleted file up to `cap` bytes; every shell history
+    and system log, whatever its size, as their lines are shown; and the first `most` other files
+    up to `cap` bytes in the scanning order (deleted files that come back take some of their
+    places, so a few of those may be copied and not scanned). A deleted name whose record now
+    belongs to another file has nothing of its own to copy."""
+    files = [entry for entry in entries if entry.kind == "r" and not entry.reused and not _own(entry)]
+    always = [entry for entry in files if entry.deleted and entry.size <= cap
+              or history.is_history(entry.path) or history.is_log(entry.path)]
+    taken = {id(entry) for entry in always}
+    ordered = sorted((entry for entry in files if not entry.deleted and 0 < entry.size <= cap), key=_group)   # stable:
+    return always + [entry for entry in ordered[:most] if id(entry) not in taken]                           # fls's order
+
+
+def _copy_out(parts, entries, unit, place, seconds, cap, most):
+    """Copy out the files worth having, with one icat run per file system (Step 36). Returns the
+    findings for a run that couldn't happen (a step line first) or was stopped; when stopped, the
+    files copied before still count."""
+    wanted = {}
+    for entry in _worth_copying(entries, cap, most):
+        wanted.setdefault(entry.partition, []).append(entry)
     findings = []
-    if any(entry.kind == "r" for entry in entries):
-        copied = tools.run("tsk_recover", ["-e", *args, IMAGE, OUT], files, seconds)
-        if copied.timed_out:   # the listing still counts: the names and the deleted files are worth showing
-            findings.append(tools.stopped("tsk_recover", "disk_image", seconds))
-            for entry in entries:
-                entry.why = "tsk_recover was stopped"
+    for part in parts:
+        args = _offset_args(part, unit)
+        for entry in entries:   # a deleted file too big to copy is listed with the command that copies it
+            if entry.partition == part.number and entry.kind == "r" and entry.deleted and not entry.reused \
+                    and entry.size > cap:
+                command = " ".join(["icat", *args, "{file}", entry.number])   # {file}: the image's name, put in later
+                entry.why = f"{_size(entry.size)}, over the {_size(cap)} limit: {command} copies it"
+        if part.number not in wanted:
+            continue
+        numbers = list(dict.fromkeys(entry.number for entry in wanted[part.number]))   # hard links share one
+        copied = tools.run_each("icat", [*args, IMAGE], numbers, place, seconds)
+        if copied.timed_out:
+            if not findings:
+                findings.append(tools.stopped("icat", "disk_image", seconds))
         else:
             trouble = _trouble(copied, seconds)
             if trouble:
-                return None, trouble
-            _match(entries, copied.files, args)
-    for entry in entries:
-        entry.partition = part.number
-    return entries, findings
-
-
-def _match(entries, written, args):
-    """Give each file what tsk_recover copied out for it. tsk_recover writes a file under its path;
-    when two files share a path (a deleted one and a new one of the same name), the copy can't be
-    told apart, so it goes to the file that isn't deleted, and the deleted one is left to icat."""
-    copies = {name.translate(FROM_WSL).removeprefix(OUT + "/"): data for name, data in written.items()}
-    shared = Counter(entry.path for entry in entries if entry.kind == "r")
-    for entry in entries:
-        if entry.kind != "r" or entry.reused:
-            continue
-        if shared[entry.path] > 1 and entry.deleted:
-            command = " ".join(["icat", *args, "{file}", entry.number])   # {file}: the image's name, put in later
-            entry.why = f"a file of the same name was copied instead; {command} copies this one"
-            continue
-        entry.data = copies.get(entry.path)
+                return trouble
+        for entry in wanted[part.number]:
+            entry.tried, entry.data = True, copied.files.get(entry.number)
+            if entry.data is None and copied.timed_out:
+                entry.why = "icat was stopped"
+    return findings
 
 
 def _about(part, unit):
@@ -301,14 +333,21 @@ def _name_flags(entries, prefix, has_table):
 
 
 @check("disk_image", about="Partitions and files in a disk image, deleted ones too, each scanned (needs Sleuth Kit)",
-       types=("disk",), needs=("mmls", "fls", "tsk_recover"), title="Disk image")
+       types=("disk",), needs=("mmls", "fls", "icat"), title="Disk image")
 def disk_image(target, context):
+    with tools.Place({IMAGE: target.data}) as place:   # one copy of the image for every Sleuth Kit run (Step 36)
+        return _read(target, context, place)
+
+
+def _read(target, context, place):
     _, description = identify(target.data)
     seconds = tools.seconds_from(context)
-    files = {IMAGE: target.data}
+    limits = context.config.get("limits", {})
+    cap = int(limits.get("unpack_mb", DEFAULT_UNPACK_MB) * 1024 * 1024)
+    most = int(limits.get("disk_files", DEFAULT_DISK_FILES))
     unit, has_table = 512, description.startswith("disk image")
     if has_table:   # a partition table: mmls says where each partition starts
-        table = tools.run("mmls", [IMAGE], files, seconds)
+        table = tools.run("mmls", [IMAGE], seconds=seconds, place=place)
         trouble = _trouble(table, seconds)
         if trouble:
             return trouble + (_own_advice(target, has_table) if not table.ran else [])
@@ -324,7 +363,7 @@ def disk_image(target, context):
 
     entries, notes = [], []
     for part in parts:
-        found, said = _read_part(part, unit, files, seconds)
+        found, said = _list_part(part, unit, place, seconds)
         if found is None and said[0].kind is Kind.STEP:   # the tool is missing, stuck or broken
             return said + (_own_advice(target, has_table) if "isn't installed" in said[0].message else [])
         if found is None and not has_table:
@@ -334,8 +373,18 @@ def disk_image(target, context):
             continue
         entries += found
         notes.append(Finding(Kind.NOTE, _holds(part, found, unit), check="disk_image"))
-        notes += said
-    return _report(target, context, parts, entries, notes, unit, has_table)
+    said = _copy_out(parts, entries, unit, place, seconds, cap, most)
+    if said and said[0].kind is Kind.STEP:   # icat is missing or broken
+        return said + (_own_advice(target, has_table) if "isn't installed" in said[0].message else [])
+    return _report(target, context, parts, entries, notes + said, unit, has_table)
+
+
+def _numbered(path, number):
+    """A path with a record's number put in before its extension, for deleted files that share one
+    (Step 36: icat brings back each of them): "photos/secret.txt", 152 gives "photos/secret_152.txt"."""
+    folder, slash, name = path.rpartition("/")
+    stem, dot, extension = name.rpartition(".")
+    return folder + slash + (f"{stem}_{number}.{extension}" if dot and stem else f"{name}_{number}")
 
 
 def _report(target, context, parts, entries, notes, unit, has_table):
@@ -345,13 +394,16 @@ def _report(target, context, parts, entries, notes, unit, has_table):
     files = [entry for entry in entries if entry.kind == "r"]
     deleted = [entry for entry in files if entry.deleted]
     ordered = sorted((entry for entry in files if entry.data and len(entry.data) <= cap), key=_group)   # stable:
-    chosen, left_out = ordered[:most], ordered[most:]                                                  # fls's order
-    too_big = [entry for entry in files if entry.data and len(entry.data) > cap]
-    empty = [entry for entry in files if entry.data == b""]
-    # a file tsk_recover left out with no reason given: an NTFS stream, say. The file system's own
-    # files at the top ($MFT and the like) are left out on purpose, so they aren't listed
-    missed = [entry for entry in files if entry.data is None and not entry.deleted and not entry.why
-              and not (entry.path.startswith("$") and "/" not in entry.path)]
+    chosen = ordered[:most]                                                                            # fls's order
+    # the others, by what fls said of them: the file system's own files at the top ($MFT and the
+    # like) are never copied out or listed
+    living = [entry for entry in files if not entry.deleted and not _own(entry)]
+    spare = [entry for entry in living if not entry.tried and 0 < entry.size <= cap]   # enough were copied without them
+    left_out = ordered[most:] + spare
+    too_big = [entry for entry in living if max(entry.size, len(entry.data or b"")) > cap]
+    empty = [entry for entry in living if entry.data == b"" or not entry.tried and entry.size == 0]
+    # a file icat was asked for that didn't come out, with no reason given
+    missed = [entry for entry in living if entry.tried and entry.data is None and not entry.why]
 
     def name(entry):
         return f"/{entry.path}"
@@ -387,12 +439,13 @@ def _report(target, context, parts, entries, notes, unit, has_table):
         findings.append(Finding(Kind.DATA, f"inside: {name(entry)}{about(entry, 'deleted' if entry.deleted else '')}",
                                 check="disk_image", data=Target(name=name(entry), data=entry.data, origin=origin)))
     stem = os.path.basename(target.name).rsplit(".", 1)[0]
-    for entry in deleted:
-        if entry.data:   # saved beside the image, keeping its folders
-            folder = f"{stem}_deleted" + (f"/partition{entry.partition}" if has_table else "")
-            findings.append(Finding(Kind.SAVED, f"deleted file {name(entry)}", check="disk_image",
-                                    save_as=f"{folder}/{_safe_path(entry.path)}",
-                                    data=Target(name=name(entry), data=entry.data)))
+    back = [entry for entry in deleted if entry.data]
+    shared = Counter((entry.partition, entry.path) for entry in back)
+    for entry in back:   # saved beside the image, keeping its folders
+        folder = f"{stem}_deleted" + (f"/partition{entry.partition}" if has_table else "")
+        path = _numbered(entry.path, entry.number) if shared[entry.partition, entry.path] > 1 else entry.path
+        findings.append(Finding(Kind.SAVED, f"deleted file {name(entry)}", check="disk_image",
+                                save_as=f"{folder}/{_safe_path(path)}", data=Target(name=name(entry), data=entry.data)))
     if left_out:
         counts = Counter(_folder(entry) for entry in left_out).most_common()
         shown = ", ".join(f"{folder} {count:,}" for folder, count in counts[:6])
@@ -400,7 +453,7 @@ def _report(target, context, parts, entries, notes, unit, has_table):
         findings.append(Finding(Kind.NOTE, f"{_plural(len(left_out), 'more file')} not scanned (the limit is {most}: "
                                 f"'disk_files' under [limits] in flagscan.toml): {shown}", check="disk_image"))
     if too_big:
-        listed = ", ".join(f"{name(entry)} ({_size(len(entry.data))})" for entry in too_big[:10])
+        listed = ", ".join(f"{name(entry)} ({_size(max(entry.size, len(entry.data or b'')))})" for entry in too_big[:10])
         listed += f" and {len(too_big) - 10:,} more" if len(too_big) > 10 else ""
         findings.append(Finding(Kind.NOTE, f"{_plural(len(too_big), 'file')} over {_size(cap)} not scanned "
                                 f"('unpack_mb' under [limits] in flagscan.toml): {listed}", check="disk_image"))
@@ -408,7 +461,7 @@ def _report(target, context, parts, entries, notes, unit, has_table):
         findings.append(Finding(Kind.NOTE, f"{_plural(len(empty), 'empty file')}, nothing to scan: {_names(empty)}",
                                 check="disk_image"))
     if missed:
-        findings.append(Finding(Kind.NOTE, f"{_plural(len(missed), 'file')} not copied out by tsk_recover, so not scanned: "
+        findings.append(Finding(Kind.NOTE, f"{_plural(len(missed), 'file')} not copied out by icat, so not scanned: "
                                 f"{_names(missed)}", check="disk_image"))
     table, rows = timeline.csv_bytes(entries, has_table)
     if rows:   # written beside the image by the command line, which then says where (a "saved:" note)
