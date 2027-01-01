@@ -2200,6 +2200,44 @@ SAMPLES += [
 ]
 
 
+# ---------------------------------------------------------------- files of crypto numbers (Step 56)
+
+P_521, P_607 = 2**521 - 1, 2**607 - 1   # two known primes, so none has to be searched for
+
+
+def xored(data, key):
+    return bytes(byte ^ key[at % len(key)] for at, byte in enumerate(data))
+
+
+def numbers_file(**numbers):
+    return "".join(f"{name} = {value}\n" for name, value in numbers.items()).encode()
+
+
+def dh_private_key():
+    """A Diffie-Hellman exchange whose file gives away b. The flag is XORed with the SHA-256 of the shared key:
+    32 bytes, too many to guess, so the scan can only point at the way in."""
+    g, a, b = 3, 2**500 + 12345, 2**490 + 6789
+    public = pow(g, a, P_521)
+    shared = pow(public, b, P_521)
+    key = hashlib.sha256(shared.to_bytes((shared.bit_length() + 7) // 8, "big")).digest()
+    return numbers_file(g=g, p=P_521, A=public, b=b, enc=xored(b"sample{the_private_key_was_there}", key).hex())
+
+
+def rsa_numbers(flag, **more):
+    n = P_521 * P_607
+    return numbers_file(n=n, e=65537, c=pow(int.from_bytes(flag, "big"), 65537, n), **more)
+
+
+SAMPLES += [
+    Sample("dh_private_key.txt", dh_private_key(), "text", [],
+           "Diffie-Hellman numbers with a private key among them: named, with the formula that uses it"),
+    Sample("rsa_factors.txt", rsa_numbers(b"sample{the_factors_were_there}", p=P_521, q=P_607), "text", [],
+           "RSA numbers with the secret factors of n among them"),
+    Sample("rsa_public.txt", rsa_numbers(b"sample{nothing_given_away}"), "text", [],
+           "RSA numbers with nothing given away: named, with one thing to try"),
+]
+
+
 def build(folder=SAMPLES_DIR):
     """Write every sample into the folder and return the folder."""
     folder = Path(folder)

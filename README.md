@@ -30,7 +30,7 @@ tools: steghide, zsteg, pngcheck, exiftool, binwalk, mmls, fls, icat, tshark (WS
   Strings: skipped: the file is text, which Decode reads whole
   Base64 Decode: flag found
   Base32 Decode: not base32
-  ... 13 more lines: the other decoders, UTF-16, Dumps and XOR
+  ... 14 more lines: the other decoders, UTF-16, Dumps, XOR and Crypto numbers
   Hidden files: nothing spotted
   ExifTool: no metadata
   Binwalk: nothing found
@@ -96,6 +96,9 @@ installs it. A check that crashes shows `crashed (see below)` with the error, an
 
   Layers are followed up to 6 deep (base64 of hex of ...). Readable messages that aren't flags are shown too.
 - **XOR on a whole file** of up to 64 KB.
+- **Crypto numbers**: a text file of `name = number` lines is recognised as Diffie-Hellman (g, p, A, B) or RSA
+  (n, e, c). The report says what gives it away (a private key in the file, the factors of n, a small e, n or
+  p) and the formula that uses it. It doesn't do the calculation.
 - **Dumps**: a file written out as text is rebuilt and scanned. It reads:
   - hex listings from xxd, `hexdump -C`, `od -A x -t x1z`, PowerShell's Format-Hex, CyberChef's To Hexdump and `tshark -x`;
   - plain hex: any spacing, `0x` or `\x` before each byte, or a C array from `xxd -i`;
@@ -346,7 +349,7 @@ Links: 2 clues from the other files to try on 1 picture
 [steghide_passphrase.steghide.flag.txt] 34 bytes
   found inside: samples/steghide_passphrase.jpg, steghide (passphrase "old pier")
   File type: text
-  ... 21 more lines: the rest of a text file's checks
+  ... 22 more lines: the rest of a text file's checks
 
   [+] sample{typed_on_the_command_line}
       found in: offset 0x0, via plain sight

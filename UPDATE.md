@@ -29,6 +29,7 @@ its own, with its own branch and pull request; when one is built, its lines move
 | 25b. Tool folders are removed | On Windows, every run of an outside tool in WSL left an empty folder in the temp folder (51 in a scan of four samples); now none stays |
 | 52. Saved files never replace others | What a scan saves beside a file (a repaired copy, steghide's file, bit planes, a disk's deleted files) was written over whatever had that name, a file of yours included. Now a taken name gets a number, and a copy that is there already stays |
 | 53. Only programs from your PATH run | On Windows, flagscan used from a challenge's folder could start a program that came with the challenge: a fake `exiftool.exe`, `wsl.exe` or `python.bat`. Now only the folders on your PATH count, and the report says when such a file is there |
+| 56. Crypto files are recognised | A text file of numbers is named as Diffie-Hellman or RSA, and the report says what gives it away (a private key, the factors of n, a number that is too small) and the formula to use |
 
 ### Step 36: faster disk images
 
@@ -311,6 +312,18 @@ its own, with its own branch and pull request; when one is built, its lines move
   be a trap, part of the challenge, or a tool you put there yourself.
 - A tool kept beside your challenges is no longer used: add its folder to your PATH. Where the tools are on the
   PATH or in WSL, every scan is as before.
+
+### Step 56: crypto files are recognised
+
+- Many crypto challenges hand over a text file of lines such as `n = 1234...`. The new check, Crypto numbers, reads
+  the names (`name = number` or `name: number`, decimal or hex after `0x`) and says which system they belong to:
+  Diffie-Hellman (g, p and A or B) or RSA (n, c and e or d).
+- It warns about what gives the challenge away: a private key in the file (a, b, d), phi, the factors p and q, or an
+  e, n or p that is too small. The first next action is the formula that uses it, such as `pow(A, b, p)`.
+- With nothing wrong to see, it names the system and one thing to try, such as looking n up on factordb.com.
+- It speaks only when a whole set of names is there and p or n has 64 bits or more, so a settings file with `n = 5`
+  isn't called RSA. p and q count as factors only when they divide n.
+- It doesn't do the calculation, and it doesn't read a challenge's script, only its numbers.
 
 ## Next
 

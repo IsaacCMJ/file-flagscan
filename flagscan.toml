@@ -26,9 +26,9 @@
 # as in --brief --steghide, still adds it), with smaller limits under [limits.brief] below. Over the
 # samples it took 4 seconds where quick took 4 minutes, and found 96 of quick's 112 flags: the 16 it
 # missed are found by outside programs (steghide, tshark, exiftool, binwalk, Sleuth Kit).
-brief = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "flag_search", "strings", "decode", "dumps", "xor_file", "hidden_files", "archives"]
-quick = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "bit_planes", "flag_search", "strings", "decode", "dumps", "xor_file", "disk_image", "hidden_files", "archives", "network_capture", "exiftool", "binwalk", "pngcheck", "passphrase_clues", "steghide"]
-full = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "pixel_directions", "bit_planes", "flag_search", "strings", "decode", "dumps", "xor_file", "disk_image", "hidden_files", "archives", "network_capture", "exiftool", "binwalk", "pngcheck", "zsteg", "passphrase_clues", "steghide"]
+brief = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "flag_search", "strings", "decode", "dumps", "xor_file", "crypto_numbers", "hidden_files", "archives"]
+quick = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "bit_planes", "flag_search", "strings", "decode", "dumps", "xor_file", "crypto_numbers", "disk_image", "hidden_files", "archives", "network_capture", "exiftool", "binwalk", "pngcheck", "passphrase_clues", "steghide"]
+full = ["file_type", "wrong_extension", "broken_header", "png_chunks", "jpeg_segments", "metadata", "png_size", "pixel_bits", "pixel_bits_wide", "pixel_directions", "bit_planes", "flag_search", "strings", "decode", "dumps", "xor_file", "crypto_numbers", "disk_image", "hidden_files", "archives", "network_capture", "exiftool", "binwalk", "pngcheck", "zsteg", "passphrase_clues", "steghide"]
 
 # What stops a scan from running forever.
 [limits]
