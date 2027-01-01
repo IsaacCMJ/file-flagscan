@@ -158,6 +158,15 @@ def tools_line(picked=None, why="--no-tools"):
     return line + "  (see --tools)"
 
 
+def left_alone_line():
+    """What the top of a scan says of the programs in the current folder that weren't run (Step 53); "" for none."""
+    *most, last = tools.left_alone() or [""]
+    if not last:
+        return ""
+    return (f"{', '.join(most) + ' and ' if most else ''}{last} in this folder {'were' if most else 'was'} not run: "
+            "flagscan only runs programs from the folders on your PATH")
+
+
 def tool_options(args):
     """The tool options typed (Step 34b), the way they are typed: --no-tools, then the tools named."""
     return (["--no-tools"] if args.no_tools else []) + [f"--{choice}" for choice in tools.CHOICES
@@ -419,6 +428,7 @@ def run_converter(args):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
+    tools.ignore_current_folder()
     parser = _Parser(prog="flagscan.py", add_help=False)
     parser.add_argument("-h", "--help", action="store_true")
     parser.add_argument("--demo", action="store_true")  # show one hand-made finding of each kind
@@ -486,9 +496,10 @@ def main(argv=None):
         context = replace(context, config=choose_tools(context.config, args.profile, checks, picked))
     reporter = TerminalReporter(show_steps=not args.quiet)
     tools_found = tools_line(picked, "--brief" if args.profile == "brief" and not tool_options(args) else "--no-tools")
-    reporter.start(args.prefix, tools_found, SCAN_LINES.get(args.profile, ""))
+    warning = left_alone_line()
+    reporter.start(args.prefix, tools_found, SCAN_LINES.get(args.profile, ""), warning)
     saver = export.Saver(write=args.save)   # without --save it only counts, for the last line
-    report = export.JsonReport(args.prefix, args.profile, tools_found) if args.json is not None else None
+    report = export.JsonReport(args.prefix, args.profile, tools_found, warning) if args.json is not None else None
     # Step 49: every clue of the run, and every picture steghide couldn't open, for the clue round at the end;
     # and since Step 51 every locked zip, also in a scan without steghide
     board = links.Board(context, clues=links.steghide_runs(context.config, args.profile))

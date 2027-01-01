@@ -447,6 +447,10 @@ python -m pip install pillow
 **Outside tools**, for the checks that use them:
 - On Windows, flagscan looks for each tool on Windows first, then inside WSL (Ubuntu), so installing them in
   Ubuntu is enough.
+- Only programs in the folders on your PATH are run, never one that just lies in the folder you are in. Windows
+  would start that one first, and a challenge can bring its own `exiftool.exe`. When there is such a file, the top
+  of the report says so: `[!] exiftool.exe in this folder was not run: ...`. To use a tool from a folder of your
+  own, add that folder to your PATH.
 - A missing tool is skipped with its install command, and never stops a scan.
 - `python flagscan.py --tools` shows what it found. It also lists stegseek and node, which no check runs.
 
@@ -490,6 +494,9 @@ mkdir -p ~/.local/bin && ln -s "$PWD/bin/flagscan" ~/.local/bin/flagscan
 On Windows the launcher goes through cmd.exe, which treats `&`, `|`, `<`, `>` and `^` as its own. Text that
 holds them doesn't survive `--text`: type `flagscan` alone and paste the text into the question instead.
 
+Use PowerShell, not Command Prompt, in a challenge's folder. Command Prompt looks for everything you type in the
+current folder first, so a `flagscan.bat` in there would run instead of this one.
+
 ## Changing what it does: flagscan.toml
 
 Everything flagscan decides by itself is plain text in `flagscan.toml`, so changing it needs no code. The file
@@ -522,7 +529,7 @@ python -m unittest discover -s tests
 start with `sample`, so `python flagscan.py sample samples/base64.txt` shows a check at work. The tests make
 their own fresh copy of the samples and check what flagscan says about each one.
 
-The whole suite has 1,297 tests. It takes about 15 minutes on Windows and 6 in WSL, most of it spent in the
+The whole suite has 1,313 tests. It takes about 15 minutes on Windows and 6 in WSL, most of it spent in the
 outside tools. Without Pillow, the 62 tests that need it are skipped.
 
 [UPDATE.md](UPDATE.md) logs every change since v1.0 and lists the ideas waiting to be built.

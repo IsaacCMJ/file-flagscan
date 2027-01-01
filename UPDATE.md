@@ -28,6 +28,7 @@ its own, with its own branch and pull request; when one is built, its lines move
 | 51. Nearness scoring | The clues of the other files are tried best bet first: signs that a file helps to open another (it names it, their names match, they share a folder) are worth points. The report says what spoke for a clue, and which files are nearest to a picture or a locked zip that stays closed |
 | 25b. Tool folders are removed | On Windows, every run of an outside tool in WSL left an empty folder in the temp folder (51 in a scan of four samples); now none stays |
 | 52. Saved files never replace others | What a scan saves beside a file (a repaired copy, steghide's file, bit planes, a disk's deleted files) was written over whatever had that name, a file of yours included. Now a taken name gets a number, and a copy that is there already stays |
+| 53. Only programs from your PATH run | On Windows, flagscan used from a challenge's folder could start a program that came with the challenge: a fake `exiftool.exe`, `wsl.exe` or `python.bat`. Now only the folders on your PATH count, and the report says when such a file is there |
 
 ### Step 36: faster disk images
 
@@ -292,6 +293,24 @@ its own, with its own branch and pull request; when one is built, its lines move
 - A link with the name isn't followed. A challenge's archive can hold a link that leads to a file of yours, and
   saving wrote through it.
 - `--save`, `--json` and the converters already numbered their names, and don't change.
+
+### Step 53: only programs from your PATH run
+
+- A program can be started by its full path, or by its bare name. For a bare name, Windows looks in the folder
+  you are in before the folders on your PATH, so in a challenge's folder the challenge's own files were asked
+  first. With harmless stand-ins, flagscan started all of these: an `exiftool.exe` in place of the real exiftool,
+  a `wsl.exe` in place of WSL, a `python.bat` as soon as `flagscan` was typed, and, for `--convert` and `--pdf`, a
+  `gswin64c.exe` (the picture library Pillow looks for Ghostscript when a picture is really an EPS file).
+- Now flagscan looks for its tools itself, in the folders on the PATH only, and starts them by their full path.
+  `wsl.exe` is started the same way. For Python and for what Pillow starts, it turns on Windows' own switch for
+  this, `NoDefaultCurrentDirectoryInExePath`, only while flagscan runs.
+- A folder counts only when the PATH has it written in full. A `.` or an empty entry means "wherever I am", which
+  is the same hole.
+- When such a file is there, the top of the report says so, and so does the `--json` report, under `warnings`:
+  `[!] exiftool.exe in this folder was not run: flagscan only runs programs from the folders on your PATH`. It may
+  be a trap, part of the challenge, or a tool you put there yourself.
+- A tool kept beside your challenges is no longer used: add its folder to your PATH. Where the tools are on the
+  PATH or in WSL, every scan is as before.
 
 ## Next
 

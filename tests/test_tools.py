@@ -38,8 +38,8 @@ class Finding(unittest.TestCase):
         tools.locate_all.cache_clear()
         which = lambda name: f"/here/{name}" if name in here else None
         try:
-            with mock.patch.object(tools.shutil, "which", which), \
-                 mock.patch.object(tools, "_wsl_available", lambda: windows), \
+            with mock.patch.object(tools, "_on_path", which), \
+                 mock.patch.object(tools, "_wsl", lambda: "wsl.exe" if windows else None), \
                  mock.patch.object(tools, "_look_in_wsl", lambda names: {n: f"/usr/bin/{n}" for n in (in_wsl or ()) if n in names}):
                 return tools.locate_all()
         finally:
@@ -193,7 +193,7 @@ class SharedPlace(unittest.TestCase):
             self.assertEqual(place.folder("WSL"), (folder, False), "asked once")
 
     def test_only_a_place_of_its_own_is_ever_removed_inside_wsl(self):
-        with mock.patch.object(tools.subprocess, "run") as started:
+        with mock.patch.object(tools.subprocess, "run") as started, mock.patch.object(tools, "_wsl", lambda: "wsl.exe"):
             for folder in ("/tmp", "/", "/tmp/flagscan-abc", "/tmp/flagscan-abcdef/..", "/home/kim"):
                 tools._remove_in_wsl(folder)
             started.assert_not_called()

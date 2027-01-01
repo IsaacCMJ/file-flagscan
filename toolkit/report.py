@@ -82,12 +82,14 @@ class TerminalReporter:
         code = COLOURS.get(kind)
         return f"\033[{code}m{text}\033[0m" if self.colour and code else text
 
-    def start(self, prefix, tools_line="", scan_line=""):
+    def start(self, prefix, tools_line="", scan_line="", warning=""):
         self._say(f"flag prefix: {prefix}  (flags look like {prefix}{{...}})")
         if tools_line:
             self._say(tools_line)
         if scan_line:   # a brief or a detailed scan says so (Step 38)
             self._say(scan_line)
+        if warning:   # programs in the current folder that weren't run (Step 53)
+            self._say(self._paint(Kind.WARNING, f"{SYMBOLS[Kind.WARNING]} {warning}"))
 
     def begin(self, target, again=False):
         """Open a target's block: its name and size, and where it was found. Shown as its scan starts.

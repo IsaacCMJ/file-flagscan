@@ -171,8 +171,9 @@ def report_name(name):
 class JsonReport:
     """Everything the screen shows, as data, written once the scan is done (--json)."""
 
-    def __init__(self, prefix, profile, tools_line):
-        self.head = {"prefix": prefix, "profile": profile, "tools": tools_line}
+    def __init__(self, prefix, profile, tools_line, warning=""):
+        self.head = {"prefix": prefix, "profile": profile, "tools": tools_line,
+                     "warnings": [warning] if warning else []}
         self.files, self.flags = [], []
         self.links = []   # what the clue round opened (Step 49): for each, the picture, the passphrase, where
                           # the clue came from, the hidden file, and the points it had and why (Step 51)

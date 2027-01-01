@@ -1,7 +1,8 @@
 """The tool adapter: the one place that finds and runs outside programs (steghide, zsteg, binwalk...).
 
 Checks never start a program themselves. They ask this module, which:
-  1. finds the program: on this system first, then, on Windows, inside WSL (Ubuntu);
+  1. finds the program: on this system first, then, on Windows, inside WSL (Ubuntu). Only the folders
+     on the PATH count, never the current one, where a challenge's own exiftool.exe may lie (Step 53);
   2. writes the data to examine into a fresh temporary folder, because outside programs can only
      read real files while flagscan keeps everything in memory;
   3. runs the program inside that folder with a list of arguments, never through a shell, so a
@@ -34,6 +35,7 @@ import subprocess
 import tempfile
 import time
 from dataclasses import dataclass, field
+from pathlib import PurePath
 
 from .model import Finding, Kind
 
@@ -97,9 +99,63 @@ class Result:
                                # output, read as text
 
 
-def _wsl_available():
-    """Whether this is Windows with WSL to fall back on."""
-    return os.name == "nt" and shutil.which("wsl.exe") is not None
+# Only programs from the PATH (Step 53). For a program's bare name, Windows looks in the current folder before
+# those on the PATH, and so does Python's shutil.which. In a challenge's folder that starts the challenge's own
+# exiftool.exe. So programs are looked up here, and started by their full path.
+
+def ignore_current_folder():
+    """Windows' own switch for the same, in this run and in what it starts. It is for programs this module doesn't
+    start: Pillow looks for Ghostscript (gswin64c) by its bare name when a converter is given an EPS picture."""
+    if os.name == "nt":
+        os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"   # what counts is that it is set
+
+
+def _path_folders():
+    """The folders on the PATH that are written in full. A "." or an empty entry means the current folder."""
+    return [folder for folder in os.environ.get("PATH", os.defpath).split(os.pathsep) if PurePath(folder).is_absolute()]
+
+
+def _endings():
+    """What a program's file name can end with, in the order Windows tries them; nothing on other systems."""
+    if os.name != "nt":
+        return [""]
+    return [ending for ending in (os.environ.get("PATHEXT") or ".com;.exe;.bat;.cmd").lower().split(";") if ending]
+
+
+def _on_path(name):
+    """The full path of the program `name` in the first folder on the PATH that has it, or None."""
+    endings = _endings()
+    if name.lower().endswith(tuple(endings)):   # wsl.exe: the name has its ending already
+        endings = [""]
+    for folder in _path_folders():
+        for ending in endings:
+            path = os.path.join(folder, name + ending)
+            if os.path.isfile(path) and os.access(path, os.X_OK):
+                return path
+    return None
+
+
+def left_alone():
+    """The files in the current folder that Windows would start in place of a program flagscan uses: a tool that
+    a scan runs, wsl, or python. They are never run. None when the PATH has that folder written in full: then its
+    programs count like any others."""
+    if os.name != "nt":
+        return []   # other systems don't look there
+    programs = {"wsl", "python"}.union(*CHOICES.values())   # not node: a web challenge may well have a node.js
+    names = {program + ending for program in programs for ending in _endings()}
+    try:
+        here = sorted(name for name in os.listdir() if name.lower() in names and os.path.isfile(name))
+        if here and any(os.path.isdir(folder) and os.path.samefile(folder, os.curdir) for folder in _path_folders()):
+            return []
+    except OSError:
+        return []   # the current folder can't be read
+    return here
+
+
+@functools.lru_cache(maxsize=None)
+def _wsl():
+    """The full path of wsl.exe, which starts every program inside WSL; None on a system without it."""
+    return _on_path("wsl.exe") if os.name == "nt" else None
 
 
 def _look_in_wsl(names):
@@ -107,7 +163,7 @@ def _look_in_wsl(names):
     because each call into WSL costs about 0.3 seconds."""
     script = 'for t in "$@"; do printf "%s=%s\\n" "$t" "$(command -v "$t")"; done'
     try:
-        answer = subprocess.run(["wsl.exe", "-e", "sh", "-c", script, "sh", *names], capture_output=True, timeout=30)
+        answer = subprocess.run([_wsl(), "-e", "sh", "-c", script, "sh", *names], capture_output=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return {}   # WSL isn't usable right now: those tools count as missing
     paths = {}
@@ -124,11 +180,11 @@ def locate_all():
     on this system first, then, on Windows, inside WSL."""
     found = {tool.name: None for tool in TOOLS}
     for name in found:
-        path = shutil.which(name)
+        path = _on_path(name)
         if path:
             found[name] = Location("this system", path)
     missing = [name for name, location in found.items() if location is None]
-    if missing and _wsl_available():
+    if missing and _wsl():
         for name, path in _look_in_wsl(missing).items():
             found[name] = Location("WSL", path)
     return found
@@ -184,7 +240,7 @@ def _command(location, argv, folder, in_wsl, seconds):
     if location.where == "WSL":
         # Linux's own "timeout" stops the program inside WSL: stopping wsl.exe alone might
         # leave it running there. Python's limit is a backstop a little later.
-        return (["wsl.exe", "--cd", folder, "-e", "timeout", "--kill-after=5", str(seconds), *argv],
+        return ([_wsl(), "--cd", folder, "-e", "timeout", "--kill-after=5", str(seconds), *argv],
                 None if in_wsl else folder, seconds + 15)
     return argv, folder, seconds
 
@@ -339,7 +395,7 @@ def _make_in_wsl(files, seconds):
     (first, data), *rest = files.items()
     folder = ""
     try:
-        made = subprocess.run(["wsl.exe", "-e", "sh", "-c", MAKE_IN_WSL, "sh", str(need), first], input=data,
+        made = subprocess.run([_wsl(), "-e", "sh", "-c", MAKE_IN_WSL, "sh", str(need), first], input=data,
                               capture_output=True, timeout=seconds + 15)
         folder = made.stdout.decode("utf-8", "replace").strip()
         if not WSL_FOLDER.fullmatch(folder):
@@ -347,7 +403,7 @@ def _make_in_wsl(files, seconds):
         if made.returncode != 0:
             raise OSError(made.returncode)
         for file_name, data in rest:
-            sent = subprocess.run(["wsl.exe", "-e", "sh", "-c", 'cat > "$1"', "sh", f"{folder}/{file_name}"],
+            sent = subprocess.run([_wsl(), "-e", "sh", "-c", 'cat > "$1"', "sh", f"{folder}/{file_name}"],
                                   input=data, capture_output=True, timeout=seconds + 15)
             if sent.returncode != 0:
                 raise OSError(sent.returncode)
@@ -364,7 +420,7 @@ def _remove_in_wsl(folder):
     if not WSL_FOLDER.fullmatch(folder):   # never anything but a place
         return
     try:
-        subprocess.run(["wsl.exe", "-e", "rm", "-rf", "--", folder], capture_output=True, timeout=60)
+        subprocess.run([_wsl(), "-e", "rm", "-rf", "--", folder], capture_output=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         pass   # WSL empties /tmp when it next starts
 
